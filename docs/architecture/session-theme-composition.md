@@ -17,9 +17,11 @@ Before T6, no owner coupled one Session's follow to its Compositor's teardown.
 
 The native JS renderer port exposes only six lifecycle operations, while
 `LinuxRendererAdapter.set_resolved_tokens` must run on the GTK-owning thread.
-There is no reviewed native live-style dispatch bridge. This slice provides
-**browser/JavaScript composition only**, without claiming native Session wiring
-or changing the renderer-neutral meaning of Theme tokens.
+The separate [NativeStylePort](native-style-bridge.md) now supplies acknowledged
+scalar apply/withdrawal and retirement over that port's existing GTK queue.
+This lifecycle remains **browser/JavaScript composition only**: its synchronous
+setter contract does not accept the native control's Promise. Native Session
+adoption remains separate and changes no renderer-neutral Theme meaning.
 
 ## Single owner and construction boundary
 
@@ -239,11 +241,14 @@ The six `RENDERER_ADAPTER_METHODS` remain unchanged.
 
 ## Deferred boundaries and rejected alternatives
 
-Native Session binding is tracked by `lagrange-object-environment-0k7.5` and
-remains blocked until a reviewed host-only
-scalar bridge names GTK-thread dispatch, acknowledgement and cancellation. Its
-proof must hold queued GTK apply/withdrawal across close; fixture styling alone
-does not prove the bridge. Native regression CI still runs for this browser slice.
+Bead `lagrange-object-environment-0k7.5` supplies the host-only NativeStylePort:
+GTK dispatch, acknowledgment, bounded custody and explicit retirement, with real
+guest/GTK held apply/withdrawal proofs. It installs the control and close fences
+in the native viewer but does not select a catalog Theme, add remote observation
+or construct a canonical Session. Native lifecycle adoption must still coordinate
+these acknowledgments with ThemeResolver and this existing lifecycle owner.
+It must not pass an async setter to the synchronous browser contract or add a
+second Theme-aware Compositor. Native regression CI remains required.
 
 Per-principal ProfileResolver lookup/unique lazy creation remains separate.
 There is no shell scan, profile auto-creation, principal-as-grant or speculative

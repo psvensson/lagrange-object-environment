@@ -47,6 +47,14 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::linux_adapter::{LinuxRendererAdapter, RendererAdapterOps};
+use super::native_style_port::{NativeStyleControl, StyleDispatch};
+
+// One FIFO/pump owns native execution order. Style is a separate host control,
+// not a seventh RendererOp or RendererAdapterOps operation.
+pub(crate) enum HostRequest {
+    Renderer(RendererOp),
+    Style(StyleDispatch),
+}
 
 /// A single renderer operation request, sent from the JS-owner thread to the
 /// GTK-owning thread. Each carries a `oneshot` for the result. This channel is
@@ -64,7 +72,8 @@ pub enum RendererOp {
 /// The sending end the JS-owner side uses to issue renderer ops. Cheap to clone.
 #[derive(Clone)]
 pub struct RendererPortTx {
-    tx: std_mpsc::Sender<RendererOp>,
+    tx: std_mpsc::Sender<HostRequest>,
+    styles: NativeStyleControl,
 }
 
 /// The GTK-side host: owns the REAL `LinuxRendererAdapter` on the GTK (main)
@@ -88,7 +97,8 @@ pub struct RendererPortTx {
 /// GTK tests use.
 pub struct RendererPortHost {
     adapter: LinuxRendererAdapter,
-    rx: std_mpsc::Receiver<RendererOp>,
+    rx: std_mpsc::Receiver<HostRequest>,
+    styles: NativeStyleControl,
 }
 
 impl RendererPortHost {
@@ -96,12 +106,20 @@ impl RendererPortHost {
     /// must already have succeeded on THIS thread. Returns the host plus the
     /// `RendererPortTx` the JS-owner side uses to issue ops.
     pub fn new(glb_runner: crate::linux_adapter::GlbRunner) -> (Self, RendererPortTx) {
-        let (tx, rx) = std_mpsc::channel::<RendererOp>();
+        let (tx, rx) = std_mpsc::channel::<HostRequest>();
+        let styles = NativeStyleControl::new(tx.clone());
         (
-            Self { adapter: LinuxRendererAdapter::new(glb_runner), rx },
-            RendererPortTx { tx },
+            Self { adapter: LinuxRendererAdapter::new(glb_runner), rx, styles: styles.clone() },
+            RendererPortTx { tx, styles },
         )
     }
+
+    /// Immediate host-side fence, independent of guest progress. Does not wait
+    /// for GTK or destroy widgets; normal Compositor/host teardown still does.
+    pub fn retire_styles(&self) { self.styles.begin_retire(); }
+
+    /// Host-only scalar control for this adapter, separate from renderer ops.
+    pub fn style_control(&self) -> NativeStyleControl { self.styles.clone() }
 
     /// Access the adapter for HOST-SIDE inspection seams (gtk_visible_text,
     /// activate_gtk_action, etc. — NOT contract ops), mirroring how the existing
@@ -126,7 +144,10 @@ impl RendererPortHost {
         let mut n = 0;
         while n < limit {
             let Ok(op) = self.rx.try_recv() else { break; };
-            self.execute(op);
+            match op {
+                HostRequest::Renderer(op) => self.execute(op),
+                HostRequest::Style(dispatch) => dispatch.execute(&mut self.adapter),
+            }
             n += 1;
         }
         n
@@ -156,7 +177,13 @@ impl RendererPortHost {
     }
 }
 
+impl Drop for RendererPortHost {
+    fn drop(&mut self) { self.styles.host_gone(); }
+}
+
 impl RendererPortTx {
+    pub fn style_control(&self) -> NativeStyleControl { self.styles.clone() }
+
     /// Issue one renderer op and await its oneshot result. Called from an
     /// `Async` host fn on the JS-owner thread: the send enqueues the op on the
     /// GTK thread; the oneshot await SUSPENDS the JS Promise (the drive loop
@@ -164,7 +191,7 @@ impl RendererPortTx {
     async fn op<R>(&self, make: impl FnOnce(oneshot::Sender<Result<R, String>>) -> RendererOp) -> Result<R, String> {
         let (done, rx) = oneshot::channel();
         self.tx
-            .send(make(done))
+            .send(HostRequest::Renderer(make(done)))
             .map_err(|_| "renderer GTK thread gone".to_string())?;
         rx.await.map_err(|_| "renderer op response dropped".to_string())?
     }
@@ -184,8 +211,17 @@ impl RendererPortTx {
     pub async fn destroy_surface(&self, handle: String) -> Result<(), String> {
         self.op(|done| RendererOp::DestroySurface { handle, done }).await
     }
-    pub async fn destroy_all(&self) -> Result<(), String> {
-        self.op(|done| RendererOp::DestroyAll { done }).await
+    /// Fence style admission and enqueue destruction at INVOCATION, even if
+    /// the caller never polls the returned future. No wait precedes enqueue.
+    pub fn destroy_all(&self) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        self.styles.begin_retire();
+        let (done, rx) = oneshot::channel();
+        let sent = self.tx.send(HostRequest::Renderer(RendererOp::DestroyAll { done }))
+            .map_err(|_| "renderer GTK thread gone".to_string());
+        Box::pin(async move {
+            sent?;
+            rx.await.map_err(|_| "renderer op response dropped".to_string())?
+        })
     }
 }
 
@@ -334,8 +370,8 @@ pub fn install_renderer_adapter(ctx: &rquickjs::Ctx, tx: RendererPortTx, name: &
         let f = Function::new(
             ctx.clone(),
             Async(move || {
-                let tx = tx.clone();
-                async move { tx.destroy_all().await.map_err(op_err("destroyAll")) }
+                let pending = tx.destroy_all();
+                async move { pending.await.map_err(op_err("destroyAll")) }
             }),
         )?;
         ctx.globals().set("__jsenv_renderer_destroyAll", f)?;

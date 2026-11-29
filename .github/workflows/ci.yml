@@ -163,6 +163,7 @@ jobs:
               --test host_runtime_structural_guard \
               --test native_viewer \
               --test js_env_renderer_port \
+              --test native_style_port \
               --test l3_coexistence \
               --test js_env_acceptance \
               --test real_images_acceptance
