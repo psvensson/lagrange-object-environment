@@ -1,6 +1,7 @@
 // Transport delegate of runDemoCohort. Lagrange's public probe owns the
 // serving verdict; this module only bounds and validates that response.
 import {performance} from 'node:perf_hooks';
+import {projectDemoReadinessDetails} from './demo-readiness-details.js';
 
 export const READINESS_BODY_LIMIT = 65_536;
 
@@ -50,8 +51,10 @@ export async function probeDemoReadiness(node, {deadline, signal} = {}) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.ready !== 'boolean') {
       throw new Error('Readiness response must carry the canonical boolean ready field');
     }
-    if (response.status === 200 && value.ready === true) return true;
-    if (response.status === 503 && value.ready === false) return false;
+    if ((response.status === 200 && value.ready === true) ||
+        (response.status === 503 && value.ready === false)) {
+      return Object.freeze({ready: value.ready, details: projectDemoReadinessDetails(value)});
+    }
     throw new Error(`Contradictory or unexpected readiness response (${response.status})`);
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;

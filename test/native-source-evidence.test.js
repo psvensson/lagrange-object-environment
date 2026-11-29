@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createDemoSnapshotWriter} from '../examples/native-cluster/demo-snapshot-evidence.js';
 import {SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
+import {projectDemoReadinessDetails} from '../examples/native-cluster/demo-readiness-details.js';
 import {exportSourceEvidence, finalizeSourceEvidence, sourceFailureRecords} from './native-cluster/source-evidence.js';
 
 const selection = {...SOURCE_DEVELOPMENT, specifier: 'file:///admitted/lagrange/src/public-api.js'};
@@ -131,12 +132,20 @@ test('error-chain diagnostics are bounded, redact credential forms and survive c
   for (const record of errors) for (const value of Object.values(record)) assert.ok(value.length <= 96);
 });
 
+function readinessObservation(round, elapsedMs, ready, details = {reasons: []}) {
+  return {round, elapsedMs, ready, details: structuredClone(projectDemoReadinessDetails(details))};
+}
+
 function startupObservation() {
   return {membershipAttempts: 8,
     lastMembership: {round: 8, elapsedMs: 159900, rows: [
       {nodeId: 'seed', status: 'active'}, {nodeId: 'joiner-1', status: 'active'},
       {nodeId: 'joiner-2', status: 'joining'}], complete: false},
-    readinessAttempts: 3, lastReadiness: {round: 6, elapsedMs: 150250, ready: true}};
+    readinessAttempts: 3,
+    firstReadiness: readinessObservation(1, 500, false,
+      {phase: 'CONTROL_READY', reasons: ['BOOTSTRAP_PHASE_INCOMPLETE'], publishedControlPlaneEpoch: 1}),
+    lastReadiness: readinessObservation(6, 150250, true,
+      {phase: 'TRAFFIC_READY', reasons: [], publishedControlPlaneEpoch: 2})};
 }
 
 test('export projects detached startup observations without treating stale readiness as the latest round', async (t) => {
@@ -146,6 +155,11 @@ test('export projects detached startup observations without treating stale readi
   observed.lastMembership.rawRows = privateValue;
   observed.lastMembership.rows[0].credential = privateValue;
   observed.lastReadiness.reasons = [privateValue];
+  observed.firstReadiness.details.seedContact = {credential: privateValue};
+  observed.lastReadiness.details.rawBody = privateValue;
+  Object.defineProperty(observed.lastReadiness.details, 'privateGetter', {enumerable: true,
+    get() { throw new Error('Private diagnostic getters must not be read'); }});
+  observed.lastReadiness.details.toJSON = () => { throw new Error('Raw details must not be serialized'); };
   Object.defineProperty(observed, 'privateGetter', {enumerable: true,
     get() { throw new Error('Private extra fields must not be read'); }});
   observed.toJSON = () => { throw new Error('The original observation must not be serialized'); };
@@ -156,7 +170,12 @@ test('export projects detached startup observations without treating stale readi
   assert.equal(manifest.startupObservation.lastMembership.complete, false);
   assert.equal(manifest.startupObservation.lastReadiness.round, 6);
   assert.equal(manifest.startupObservation.lastReadiness.ready, true);
+  assert.equal(manifest.startupObservation.firstReadiness.round, 1);
+  assert.equal(manifest.startupObservation.firstReadiness.ready, false);
+  assert.deepEqual(manifest.startupObservation.firstReadiness.details.reasons, ['BOOTSTRAP_PHASE_INCOMPLETE']);
   observed.lastMembership.rows[0].status = 'changed-after-export';
+  observed.firstReadiness.details.reasons[0] = 'changed-after-export';
+  observed.lastReadiness.details.phase = 'changed-after-export';
   assert.deepEqual(manifest.startupObservation, expected, 'export must detach every projected row');
   const text = await readFile(join(f.directory, 'manifest.json'), 'utf8');
   assert.equal(text.includes(privateValue), false);
@@ -167,17 +186,21 @@ test('export projects detached startup observations without treating stale readi
 
 for (const [label, observed] of [
   ['explicit absence', null],
-  ['no attempts', {membershipAttempts: 0, lastMembership: null, readinessAttempts: 0, lastReadiness: null}],
-  ['membership request pending', {membershipAttempts: 1, lastMembership: null, readinessAttempts: 0, lastReadiness: null}],
+  ['no attempts', {membershipAttempts: 0, lastMembership: null, readinessAttempts: 0,
+    firstReadiness: null, lastReadiness: null}],
+  ['membership request pending', {membershipAttempts: 1, lastMembership: null, readinessAttempts: 0,
+    firstReadiness: null, lastReadiness: null}],
   ['first readiness request pending', {membershipAttempts: 1,
     lastMembership: {round: 1, elapsedMs: 500, rows: [{nodeId: 'seed', status: 'active'}], complete: true},
-    readinessAttempts: 1, lastReadiness: null}],
+    readinessAttempts: 1, firstReadiness: null, lastReadiness: null}],
   ['explicit pending readiness answer', {membershipAttempts: 1,
     lastMembership: {round: 1, elapsedMs: 500, rows: [], complete: true},
-    readinessAttempts: 1, lastReadiness: {round: 1, elapsedMs: 510, ready: false}}],
+    readinessAttempts: 1, firstReadiness: readinessObservation(1, 510, false),
+    lastReadiness: readinessObservation(1, 510, false)}],
   ['newer membership request pending', {membershipAttempts: 9,
     lastMembership: {round: 8, elapsedMs: 159900, rows: [], complete: false},
-    readinessAttempts: 3, lastReadiness: {round: 6, elapsedMs: 150250, ready: false}}],
+    readinessAttempts: 3, firstReadiness: readinessObservation(1, 500, false),
+    lastReadiness: readinessObservation(6, 150250, false)}],
 ]) {
   test(`startup export preserves ${label} without deriving a readiness verdict`, async (t) => {
     const f = await fixture(t); f.provenance.startupObservation = observed;
@@ -193,7 +216,8 @@ test('startup evidence accepts exact declared bounds without truncating identifi
     lastMembership: {round: Number.MAX_SAFE_INTEGER, elapsedMs: 500000,
       rows: Array.from({length: 3}, () => ({nodeId: 'n'.repeat(128), status: 's'.repeat(32)})), complete: false},
     readinessAttempts: Number.MAX_SAFE_INTEGER,
-    lastReadiness: {round: 1, elapsedMs: 0, ready: false}};
+    firstReadiness: readinessObservation(1, 0, false),
+    lastReadiness: readinessObservation(1, 0, false)};
   f.provenance.startupObservation = observed;
   assert.deepEqual((await exportSourceEvidence(f)).startupObservation, observed);
 });
@@ -217,6 +241,19 @@ for (const [label, alter] of [
   ['coerced membership completeness', (value) => { value.lastMembership.complete = 1; }],
   ['coerced readiness', (value) => { value.lastReadiness.ready = 'false'; }],
   ['omitted observation instead of null', (value) => { delete value.lastReadiness; }],
+  ['omitted first observation', (value) => { delete value.firstReadiness; }],
+  ['missing first result beside a completed latest result', (value) => { value.firstReadiness = null; }],
+  ['missing latest result beside a completed first result', (value) => { value.lastReadiness = null; }],
+  ['first observation after latest round', (value) => { value.firstReadiness.round = 7; }],
+  ['first observation after latest time', (value) => { value.firstReadiness.elapsedMs = 150251; }],
+  ['completed result without a readiness attempt', (value) => { value.readinessAttempts = 0; }],
+  ['missing normalized details', (value) => { delete value.firstReadiness.details; }],
+  ['malformed normalized reasons', (value) => { value.lastReadiness.details.reasons = 'not-an-array'; }],
+  ['oversized normalized reasons', (value) => { value.lastReadiness.details.reasons = Array(33).fill('PENDING'); }],
+  ['normalized credential token', (value) => { value.lastReadiness.details.state = 'password:private-row-value'; }],
+  ['unknown truncation field', (value) => { value.lastReadiness.details.truncatedFields = ['state']; }],
+  ['truncation claim on an empty retained array', (value) => { value.lastReadiness.details.truncatedFields = ['reasons']; }],
+  ['omitted normalized field', (value) => { delete value.lastReadiness.details.state; }],
   ['sparse membership rows', (value) => { value.lastMembership.rows = new Array(1); }],
 ]) {
   test(`invalid ${label} fails export closed while retaining the original startup failure`, async (t) => {
@@ -233,13 +270,45 @@ for (const [label, alter] of [
   });
 }
 
-test('accessor-backed observation fields fail closed without reading their private value', async (t) => {
+for (const field of ['ready', 'details', 'reason entry', 'diagnostic state', 'truncation entry']) {
+  test(`accessor-backed ${field} fails export without reading its private value`, async (t) => {
+    const f = await fixture(t), observed = startupObservation();
+    let reads = 0;
+    const getter = {get() { reads++; return 'private-accessor-value'; }};
+    if (field === 'ready' || field === 'details') Object.defineProperty(observed.lastReadiness, field, getter);
+    if (field === 'reason entry') Object.defineProperty(observed.firstReadiness.details.reasons, '0', getter);
+    if (field === 'diagnostic state') Object.defineProperty(observed.lastReadiness.details, 'state', getter);
+    if (field === 'truncation entry') {
+      observed.lastReadiness.details.truncatedFields = ['reasons'];
+      Object.defineProperty(observed.lastReadiness.details.truncatedFields, '0', getter);
+    }
+    f.provenance.startupObservation = observed;
+    await assert.rejects(exportSourceEvidence(f), /export failed/);
+    assert.equal(reads, 0);
+    const bytes = await readFile(join(f.directory, 'manifest.json'), 'utf8');
+    const manifest = JSON.parse(bytes);
+    assert.equal(manifest.outcome, 'failed'); assert.equal(manifest.startupObservation, null);
+    assert.equal(bytes.includes('private-accessor-value'), false);
+  });
+}
+
+test('export retains unavailable and truncated reason evidence without turning it into empty reasons', async t => {
   const f = await fixture(t), observed = startupObservation();
-  let reads = 0;
-  Object.defineProperty(observed.lastReadiness, 'ready', {get() { reads++; return true; }});
+  const reasons = Array.from({length: 33}, (_, i) => `REASON_${i}`);
+  observed.firstReadiness.details = structuredClone(projectDemoReadinessDetails({reasons,
+    priorityRecoveryReasonCodes: [null, ...reasons]}));
+  observed.lastReadiness.details = structuredClone(projectDemoReadinessDetails({reasons: [],
+    priorityRecoveryReasonCodes: null}));
   f.provenance.startupObservation = observed;
-  await assert.rejects(exportSourceEvidence(f), /export failed/);
-  assert.equal(reads, 0);
-  const manifest = JSON.parse(await readFile(join(f.directory, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.outcome, 'failed'); assert.equal(manifest.startupObservation, null);
+  const manifest = await exportSourceEvidence(f);
+  const first = manifest.startupObservation.firstReadiness.details;
+  const last = manifest.startupObservation.lastReadiness.details;
+  assert.deepEqual(first.reasons, reasons.slice(0, 32));
+  assert.equal(first.priorityRecoveryReasonCodes, null);
+  assert.deepEqual(first.truncatedFields, ['reasons', 'priorityRecoveryReasonCodes']);
+  assert.deepEqual(last.reasons, []);
+  assert.equal(last.priorityRecoveryReasonCodes, null);
+  assert.deepEqual(last.truncatedFields, []);
+  assert.deepEqual(JSON.parse(await readFile(join(f.directory, 'manifest.json'), 'utf8')).startupObservation,
+    manifest.startupObservation);
 });

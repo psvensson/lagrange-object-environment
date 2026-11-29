@@ -2,8 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {performance} from 'node:perf_hooks';
+import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {probeDemoReadiness} from '../examples/native-cluster/demo-readiness.js';
+import {projectDemoReadinessDetails, copyDemoReadinessDetails} from '../examples/native-cluster/demo-readiness-details.js';
 import {runDemoCohort} from '../examples/native-cluster/demo-cohort.js';
+import {SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
+import {exportSourceEvidence} from './native-cluster/source-evidence.js';
+
+function readinessResult(ready, details = {}) {
+  return {ready, details: projectDemoReadinessDetails(details)};
+}
 
 function deferred() {
   let resolve, reject;
@@ -44,8 +54,14 @@ test('public readiness consumes only the canonical 200/true and 503/false verdic
       ? {ready: false, state: 'READY', phase: 'FORMED'}
       : {ready: true, arbitraryDiagnostic: {ready: false}}));
   });
-  assert.equal(await probeDemoReadiness(node, {deadline: performance.now() + 5000}), false);
-  assert.equal(await probeDemoReadiness(node, {deadline: performance.now() + 5000}), true);
+  const pending = await probeDemoReadiness(node, {deadline: performance.now() + 5000});
+  assert.equal(pending.ready, false);
+  assert.equal(pending.details.state, 'READY');
+  assert.equal(pending.details.phase, 'FORMED');
+  const ready = await probeDemoReadiness(node, {deadline: performance.now() + 5000});
+  assert.equal(ready.ready, true);
+  assert.equal(Object.hasOwn(ready.details, 'arbitraryDiagnostic'), false);
+  assert.ok(Object.isFrozen(pending) && Object.isFrozen(pending.details));
 });
 
 for (const [name, status, body] of [
@@ -129,6 +145,115 @@ test('an expired or already-aborted readiness request acquires no connection', a
   assert.equal(requests, 0);
 });
 
+test('malformed optional HTTP diagnostics never replace either valid serving verdict', async t => {
+  let calls = 0;
+  const node = await serve(t, (_request, response) => {
+    const ready = calls++ > 0;
+    response.writeHead(ready ? 200 : 503, {'content-type': 'application/json'});
+    response.end(JSON.stringify({ready, reasons: 'unavailable', priorityRecoveryReasonCodes: [{}],
+      phase: {private: 'do-not-export'}, state: 'password:hunter2', phaseRank: 1.5,
+      readinessEpoch: Number.MAX_SAFE_INTEGER + 1, controlPlaneRecoveryReady: 'true',
+      retryAfterMs: -1, arbitraryDiagnostic: {ready: !ready}}));
+  });
+  for (const ready of [false, true]) {
+    const result = await probeDemoReadiness(node, {deadline: performance.now() + 5000});
+    assert.equal(result.ready, ready);
+    for (const field of ['reasons', 'priorityRecoveryReasonCodes', 'phase', 'state', 'phaseRank',
+      'readinessEpoch', 'controlPlaneRecoveryReady', 'retryAfterMs']) {
+      assert.equal(result.details[field], null, field);
+    }
+    assert.deepEqual(result.details.truncatedFields, []);
+    assert.equal(JSON.stringify(result).includes('hunter2'), false);
+    assert.equal(Object.hasOwn(result.details, 'arbitraryDiagnostic'), false);
+  }
+});
+
+test('passive details distinguish unavailable reasons, empty reasons and an explicitly bounded prefix', () => {
+  assert.equal(projectDemoReadinessDetails({}).reasons, null);
+  assert.equal(projectDemoReadinessDetails({reasons: null}).reasons, null);
+  assert.equal(projectDemoReadinessDetails({reasons: [null]}).reasons, null);
+  assert.equal(projectDemoReadinessDetails({reasons: new Array(1)}).reasons, null);
+  assert.deepEqual(projectDemoReadinessDetails({reasons: []}).reasons, []);
+  const reasons = Array.from({length: 33}, (_, index) => `REASON_${index}`);
+  const projected = projectDemoReadinessDetails({reasons,
+    priorityRecoveryReasonCodes: [...reasons.slice(0, 32)], truncatedFields: ['phase']});
+  assert.deepEqual(projected.reasons, reasons.slice(0, 32));
+  assert.deepEqual(projected.priorityRecoveryReasonCodes, reasons.slice(0, 32));
+  assert.deepEqual(projected.truncatedFields, ['reasons']);
+  reasons[0] = 'changed-after-projection';
+  assert.equal(projected.reasons[0], 'REASON_0');
+  assert.ok(Object.isFrozen(projected) && Object.isFrozen(projected.reasons)
+    && Object.isFrozen(projected.priorityRecoveryReasonCodes) && Object.isFrozen(projected.truncatedFields));
+  const malformed = projectDemoReadinessDetails({reasons: [{private: 'hidden'}, ...reasons]});
+  assert.equal(malformed.reasons, null);
+  assert.deepEqual(malformed.truncatedFields, ['reasons']);
+});
+
+test('passive details retain exact numeric and code bounds without coercion or string truncation', () => {
+  const details = projectDemoReadinessDetails({phase: 'x'.repeat(128), state: 'x'.repeat(129),
+    phaseRank: -1, readinessEpoch: Number.MAX_SAFE_INTEGER, readinessStageRank: 0,
+    recoveryStageRank: 1.5, publishedControlPlaneEpoch: Infinity,
+    publishedControlPlaneRequiredAckCount: NaN, publishedControlPlaneAcknowledgedCount: '2',
+    publishedControlPlanePendingAckCount: 0, stableWindowMs: 0, stableElapsedMs: 500,
+    retryAfterMs: 0.125, controlPlaneRecoveryReady: 'true', backgroundWorkReady: false});
+  assert.equal(details.phase, 'x'.repeat(128));
+  assert.equal(details.state, null);
+  assert.equal(details.readinessEpoch, Number.MAX_SAFE_INTEGER);
+  for (const field of ['readinessStageRank', 'publishedControlPlanePendingAckCount', 'stableWindowMs']) {
+    assert.equal(details[field], 0, field);
+  }
+  for (const field of ['phaseRank', 'recoveryStageRank', 'publishedControlPlaneEpoch',
+    'publishedControlPlaneRequiredAckCount', 'publishedControlPlaneAcknowledgedCount', 'controlPlaneRecoveryReady']) {
+    assert.equal(details[field], null, field);
+  }
+  assert.equal(details.stableElapsedMs, 500);
+  assert.equal(details.retryAfterMs, 0.125);
+  assert.equal(details.backgroundWorkReady, false);
+  assert.equal(projectDemoReadinessDetails({retryAfterMs: 0}).retryAfterMs, 0);
+  assert.equal(projectDemoReadinessDetails({retryAfterMs: Infinity}).retryAfterMs, null);
+});
+
+test('diagnostic projection excludes known credentials before retaining any token prefix', () => {
+  const secret = 'a'.repeat(64);
+  for (const value of ['password:hunter2', 'safe-token:hunter2', `prefix-${secret}-suffix`,
+    'x'.repeat(110) + secret, 'Bearer hidden']) {
+    const details = projectDemoReadinessDetails({state: value, reasons: [value]});
+    assert.equal(details.state, null);
+    assert.equal(details.reasons, null);
+    assert.equal(JSON.stringify(details).includes(secret), false);
+    assert.equal(JSON.stringify(details).includes('hunter2'), false);
+  }
+});
+
+test('diagnostic projection and normalized copies do not invoke accessors or serialize private objects', () => {
+  let reads = 0;
+  const raw = {reasons: ['original-allocation-incomplete'],
+    seedContact: {credential: 'private-value'}, progressContract: {private: 'private-value'}};
+  Object.defineProperty(raw, 'phase', {enumerable: true, get() { reads++; return 'TRAFFIC_READY'; }});
+  Object.defineProperty(raw, 'unlisted', {enumerable: true, get() { reads++; throw new Error('private'); }});
+  raw.toJSON = () => { throw new Error('raw serialization is forbidden'); };
+  const projected = projectDemoReadinessDetails(raw);
+  assert.equal(reads, 0);
+  assert.equal(projected.phase, null);
+  assert.deepEqual(projected.reasons, ['original-allocation-incomplete']);
+  const input = structuredClone(projected);
+  input.unlisted = raw;
+  input.toJSON = raw.toJSON;
+  Object.defineProperty(input, 'privateGetter', {get() { reads++; throw new Error('private'); }});
+  const copied = copyDemoReadinessDetails(input);
+  assert.deepEqual(copied, projected);
+  input.reasons[0] = 'changed-after-copy';
+  assert.deepEqual(copied.reasons, ['original-allocation-incomplete']);
+  assert.ok(Object.isFrozen(copied) && Object.isFrozen(copied.reasons));
+  assert.equal(JSON.stringify(copied).includes('private-value'), false);
+  Object.defineProperty(input, 'state', {get() { reads++; return 'ready'; }});
+  assert.throws(() => copyDemoReadinessDetails(input));
+  const accessorReasons = ['pending'];
+  Object.defineProperty(accessorReasons, '0', {get() { reads++; return 'pending'; }});
+  assert.equal(projectDemoReadinessDetails({reasons: accessorReasons}).reasons, null);
+  assert.equal(reads, 0);
+});
+
 // These controlled owners prove the cohort's interaction policy. Actual node
 // startup, Images installation and mapped GTK are the separate live CI gate.
 function cohortFixture({probeReadiness, membership, installError, startupMs = 2000} = {}) {
@@ -182,6 +307,112 @@ function captureStartupObservation(fixture) {
   return () => observation;
 }
 
+// This fixture states the public fields independently of the production catalog.
+// The integrated proof below fails if any stage silently loses an allowed field.
+function completePublicDetails() {
+  return {phase: 'TRAFFIC_READY', state: 'join_ready', readinessStage: 'traffic_ready',
+    recoveryStage: 'recovery_safe', startupAuthorityState: 'observed',
+    startupAuthorityFailureReason: 'original-allocation-incomplete',
+    startupAuthorityPublicationObservationState: 'published', recoveryProtocolState: 'recovering',
+    publishedControlPlaneStatus: 'published', publishedControlPlaneObservationState: 'observed',
+    publishedControlPlaneGateState: 'pending', phaseRank: 4, readinessEpoch: 7,
+    readinessStageRank: 5, recoveryStageRank: 4, publishedControlPlaneEpoch: 6,
+    publishedControlPlaneRequiredAckCount: 3, publishedControlPlaneAcknowledgedCount: 2,
+    publishedControlPlanePendingAckCount: 1, stableWindowMs: 1000, stableElapsedMs: 500,
+    retryAfterMs: 0.5, controlPlaneRecoveryReady: true, metadataPublicationReady: true,
+    backgroundWorkReady: true, recoveryBlocked: false, startupAuthorityAvailable: true,
+    publishedControlPlaneGateReady: true,
+    reasons: ['original-allocation-incomplete', ...Array.from({length: 31}, (_, i) => `PENDING_${i}`)],
+    priorityRecoveryReasonCodes: Array.from({length: 32}, (_, i) => `PRIORITY_${i}`),
+    truncatedFields: ['reasons', 'priorityRecoveryReasonCodes']};
+}
+
+test('real HTTP reasons and progress survive the cohort and manifest without deciding readiness',
+  {timeout: 10000}, async t => {
+    const first = completePublicDetails();
+    const last = {...completePublicDetails(), state: 'ready', readinessEpoch: 8,
+      publishedControlPlaneGateState: 'ready', publishedControlPlaneAcknowledgedCount: 3,
+      publishedControlPlanePendingAckCount: 0, startupAuthorityFailureReason: null,
+      reasons: [], priorityRecoveryReasonCodes: [], truncatedFields: []};
+    const secondEntered = deferred(), release = deferred();
+    let requests = 0;
+    const seed = await serve(t, (_request, response) => {
+      if (++requests === 1) {
+        response.writeHead(503, {'content-type': 'application/json'});
+        response.end(JSON.stringify({...first, ready: false,
+          reasons: [...first.reasons, 'OMITTED_REASON'],
+          priorityRecoveryReasonCodes: [...first.priorityRecoveryReasonCodes, 'OMITTED_PRIORITY'],
+          seedContact: {credential: 'private-http-value'}, progressContract: {private: 'private-http-value'}}));
+      } else {
+        response.writeHead(200, {'content-type': 'application/json'});
+        secondEntered.resolve();
+        release.promise.then(() => response.end(JSON.stringify({...last, ready: true})));
+      }
+    });
+    const f = cohortFixture({probeReadiness: probeDemoReadiness, startupMs: 5000});
+    f.nodes[0].configuration.node.restApiPort = seed.configuration.node.restApiPort;
+    const evidence = captureStartupObservation(f);
+    const running = runDemoCohort(f.options), outcome = running.catch(error => error);
+    try {
+      await Promise.race([secondEntered.promise, running.then(() => {
+        throw new Error('Cohort closed before observing the second public probe');
+      })]);
+      assert.equal(f.installed(), 0, '503/false cannot be overridden by positive phase and recovery fields');
+      assert.equal(f.nativeStarts(), 0);
+      release.resolve();
+      await running;
+    } finally { release.resolve(); f.controller.abort(); await outcome; }
+    assert.equal(requests, 2);
+    assert.equal(f.installed(), 1);
+    assert.equal(f.nativeStarts(), 1);
+    assert.equal(new Set(f.deadlines).size, 1);
+    const observed = evidence();
+    assert.equal(observed.firstReadiness.round, 1);
+    assert.equal(observed.firstReadiness.ready, false);
+    assert.equal(observed.lastReadiness.round, 2);
+    assert.equal(observed.lastReadiness.ready, true);
+    assert.ok(observed.firstReadiness.elapsedMs <= observed.lastReadiness.elapsedMs);
+    assert.deepEqual(observed.firstReadiness.details, first);
+    assert.deepEqual(observed.lastReadiness.details, last);
+    assert.ok(Object.isFrozen(observed.firstReadiness.details.reasons));
+    assert.throws(() => { observed.firstReadiness.details.reasons[0] = 'changed'; }, TypeError);
+    const root = await mkdtemp(join(tmpdir(), 'oe-public-probe-evidence-'));
+    t.after(() => rm(root, {recursive: true, force: true}));
+    const directory = join(root, 'export');
+    const manifest = await exportSourceEvidence({directory,
+      selection: {...SOURCE_DEVELOPMENT, specifier: 'file:///admitted/lagrange/src/public-api.js'},
+      provenance: {startupObservation: observed}, durationMs: 100});
+    assert.deepEqual(manifest.startupObservation, observed);
+    assert.deepEqual(manifest.startupObservation.firstReadiness.details, first);
+    assert.deepEqual(manifest.startupObservation.lastReadiness.details, last);
+    const bytes = await readFile(join(directory, 'manifest.json'), 'utf8');
+    assert.deepEqual(JSON.parse(bytes).startupObservation, observed);
+    for (const excluded of ['private-http-value', 'OMITTED_REASON', 'OMITTED_PRIORITY', 'progressContract']) {
+      assert.equal(bytes.includes(excluded), false, excluded);
+    }
+    assert.deepEqual(manifest.phases, [], 'poll evidence does not become a phase history');
+    assert.deepEqual((await readdir(directory)).sort(), ['diagnostics.json', 'manifest.json', 'receipts.json']);
+  });
+
+test('the cohort rejects legacy booleans and accessor-backed probe results without installing', async () => {
+  let reads = 0;
+  const accessor = {details: projectDemoReadinessDetails({})};
+  Object.defineProperty(accessor, 'ready', {get() { reads++; return true; }});
+  const accessorDetails = {ready: true};
+  Object.defineProperty(accessorDetails, 'details', {get() { reads++; return {}; }});
+  for (const result of [true, false, {ready: true}, accessor, accessorDetails]) {
+    const f = cohortFixture({probeReadiness: async () => result});
+    const evidence = captureStartupObservation(f);
+    await assert.rejects(runDemoCohort(f.options));
+    assert.equal(f.installed(), 0);
+    assert.equal(f.nativeStarts(), 0);
+    assert.equal(evidence().firstReadiness, null);
+    assert.equal(evidence().lastReadiness, null);
+    assert.deepEqual(f.stopped, [0, 1, 2]);
+  }
+  assert.equal(reads, 0);
+});
+
 test('startup evidence distinguishes incomplete membership from an unattempted readiness probe', async () => {
   const entered = deferred(), held = deferred();
   let probes = 0;
@@ -189,7 +420,7 @@ test('startup evidence distinguishes incomplete membership from an unattempted r
   const f = cohortFixture({membership(round) {
     if (round === 3) { entered.resolve(); return held.promise; }
     return rows;
-  }, probeReadiness: async () => { probes++; return false; }});
+  }, probeReadiness: async () => { probes++; return readinessResult(false); }});
   const evidence = captureStartupObservation(f);
   const reason = new Error('stop while the third membership request is held');
   const running = runDemoCohort(f.options), observed = running.catch(error => error);
@@ -210,6 +441,7 @@ test('startup evidence distinguishes incomplete membership from an unattempted r
   assert.deepEqual(record.lastMembership.rows,
     [{nodeId: 'seed', status: 'active'}, {nodeId: 'joiner-a', status: 'joining'}]);
   assert.equal(record.readinessAttempts, 0);
+  assert.equal(record.firstReadiness, null);
   assert.equal(record.lastReadiness, null);
   assert.equal(probes, 0);
   assert.ok(Object.isFrozen(record) && Object.isFrozen(record.lastMembership)
@@ -240,6 +472,7 @@ test('startup evidence records a held first probe separately from a validated pe
   assert.equal(record.lastMembership.round, 1);
   assert.equal(record.lastMembership.complete, true);
   assert.equal(record.readinessAttempts, 1);
+  assert.equal(record.firstReadiness, null);
   assert.equal(record.lastReadiness, null);
   assert.equal(f.installed(), 0);
   assert.deepEqual(f.stopped, [0, 1, 2]);
@@ -247,11 +480,13 @@ test('startup evidence records a held first probe separately from a validated pe
 
 test('startup evidence keeps an older pending verdict tied to its own membership round', async () => {
   const entered = deferred(), held = deferred();
+  const supplied = {ready: false,
+    details: structuredClone(projectDemoReadinessDetails({reasons: ['original-allocation-incomplete']}))};
   const f = cohortFixture({membership(round, nodes) {
     if (round === 3) { entered.resolve(); return held.promise; }
     return nodes.map((node, index) => ({nodeId: node.configuration.node.id,
       status: round === 2 && index === 2 ? 'joining' : 'active'}));
-  }, probeReadiness: async () => false});
+  }, probeReadiness: async () => supplied});
   const evidence = captureStartupObservation(f);
   const reason = new Error('stop after membership changed');
   const running = runDemoCohort(f.options), observed = running.catch(error => error);
@@ -259,6 +494,8 @@ test('startup evidence keeps an older pending verdict tied to its own membership
     await Promise.race([entered.promise, running.then(() => {
       throw new Error('Cohort closed before the later membership request');
     })]);
+    supplied.ready = true;
+    supplied.details.reasons[0] = 'changed-after-probe';
     f.controller.abort(reason);
     assert.equal(await observed, reason);
   } finally { held.resolve([]); f.controller.abort(reason); await observed; }
@@ -269,6 +506,8 @@ test('startup evidence keeps an older pending verdict tied to its own membership
   assert.equal(record.readinessAttempts, 1);
   assert.equal(record.lastReadiness.round, 1);
   assert.equal(record.lastReadiness.ready, false);
+  assert.deepEqual(record.firstReadiness, record.lastReadiness);
+  assert.deepEqual(record.lastReadiness.details.reasons, ['original-allocation-incomplete']);
   assert.ok(record.lastReadiness.elapsedMs <= record.lastMembership.elapsedMs);
   assert.ok(Object.isFrozen(record.lastReadiness));
   assert.equal(f.installed(), 0);
@@ -286,8 +525,8 @@ test('three active IDs cannot install before seed readiness, and every stage sha
     },
     async probeReadiness(node, {deadline}) {
       probes.push({node, deadline});
-      if (probes.length === 1) { entered.resolve(); await release.promise; return false; }
-      return true;
+      if (probes.length === 1) { entered.resolve(); await release.promise; return readinessResult(false); }
+      return readinessResult(true);
     },
   });
   const running = runDemoCohort(f.options);
@@ -310,7 +549,7 @@ test('three active IDs cannot install before seed readiness, and every stage sha
 test('pending serving readiness consumes the original startup budget and never installs', async () => {
   const deadlines = [];
   const f = cohortFixture({startupMs: 500, async probeReadiness(_node, {deadline}) {
-    deadlines.push(deadline); return false;
+    deadlines.push(deadline); return readinessResult(false);
   }});
   const safety = setTimeout(() => f.controller.abort(new Error('proof safety ceiling')), 2000);
   try { await assert.rejects(runDemoCohort(f.options), /startup deadline/); }
@@ -324,7 +563,7 @@ test('pending serving readiness consumes the original startup budget and never i
 
 test('a first-write FORMATION_PENDING stays the first failure and is never retried', async () => {
   const failure = Object.assign(new Error('real formation gate refused the write'), {code: 'FORMATION_PENDING'});
-  const f = cohortFixture({probeReadiness: async () => true, installError: failure});
+  const f = cohortFixture({probeReadiness: async () => readinessResult(true), installError: failure});
   await assert.rejects(runDemoCohort(f.options), error => error === failure);
   assert.equal(f.installed(), 1);
   assert.equal(f.nativeStarts(), 0);
@@ -361,7 +600,7 @@ test('worker failure cancels and retires a held readiness body before cohort com
 });
 
 test('a throwing shutdown-stage observer cannot prevent any owned process from stopping', async () => {
-  const f = cohortFixture({probeReadiness: async () => true});
+  const f = cohortFixture({probeReadiness: async () => readinessResult(true)});
   const reporting = new Error('shutdown observer failed');
   let observation;
   f.options.onStage = (stage, details) => {
@@ -379,7 +618,7 @@ test('a throwing shutdown-stage observer cannot prevent any owned process from s
 });
 
 test('a synchronous stop failure still initiates shutdown of every later delegate', async () => {
-  const f = cohortFixture({probeReadiness: async () => true});
+  const f = cohortFixture({probeReadiness: async () => readinessResult(true)});
   const start = f.options.startWorker;
   const failure = new Error('first delegate stop threw synchronously');
   const attempts = [];
@@ -402,7 +641,7 @@ test('a throwing cleanup reporter retains the semantic cause and actual cleanup 
   const primary = new Error('image install refused');
   const cleanup = new Error('worker could not close');
   const reporting = new Error('cleanup observer failed');
-  const f = cohortFixture({probeReadiness: async () => true, installError: primary});
+  const f = cohortFixture({probeReadiness: async () => readinessResult(true), installError: primary});
   const start = f.options.startWorker;
   f.options.startWorker = (node, fail) => {
     const owner = start(node, fail), stop = owner.stop;

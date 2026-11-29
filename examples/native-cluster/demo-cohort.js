@@ -1,4 +1,5 @@
 import {performance} from 'node:perf_hooks';
+import {copyDemoReadinessDetails} from './demo-readiness-details.js';
 
 export function exactDemoMembership(rows, expected) {
   if (!Array.isArray(rows) || rows.length > 3) throw new Error('Unexpected cluster membership');
@@ -21,7 +22,7 @@ export async function runDemoCohort({nodes, startWorker, startNative, signal,
   const readinessController = new AbortController();
   let readinessWork;
   let membershipAttempts = 0, readinessAttempts = 0;
-  let lastMembership = null, lastReadiness = null;
+  let lastMembership = null, firstReadiness = null, lastReadiness = null;
   let firstFailure, rejectFailure, primary;
   const secondaryFailures = [];
   const retainReportingFailure = (error) => {
@@ -74,10 +75,21 @@ export async function runDemoCohort({nodes, startWorker, startNative, signal,
         readinessWork = Promise.resolve().then(() => probeReadiness(nodes[0], {
           deadline, signal: readinessController.signal,
         }));
-        const ready = await protect(readinessWork);
+        const result = await protect(readinessWork);
         guard();
-        if (typeof ready !== 'boolean') throw new Error('Invalid serving-readiness result');
-        lastReadiness = Object.freeze({round, elapsedMs: Math.round(performance.now() - started), ready});
+        if (!result || typeof result !== 'object' || Array.isArray(result) ||
+            ![Object.prototype, null].includes(Object.getPrototypeOf(result))) {
+          throw new Error('Invalid serving-readiness result');
+        }
+        const readyField = Object.getOwnPropertyDescriptor(result, 'ready');
+        const detailsField = Object.getOwnPropertyDescriptor(result, 'details');
+        if (typeof readyField?.value !== 'boolean' || !detailsField || !Object.hasOwn(detailsField, 'value')) {
+          throw new Error('Invalid serving-readiness result');
+        }
+        const ready = readyField.value;
+        lastReadiness = Object.freeze({round, elapsedMs: Math.round(performance.now() - started), ready,
+          details: copyDemoReadinessDetails(detailsField.value)});
+        firstReadiness ??= lastReadiness;
         if (ready) break;
       }
       let timer;
@@ -103,7 +115,7 @@ export async function runDemoCohort({nodes, startWorker, startNative, signal,
     signal.removeEventListener('abort', abort);
     readinessController.abort(primary ?? new Error('Demo cohort closing'));
     try { onStage('Stopping the demo processes', Object.freeze({startupObservation: Object.freeze({
-      membershipAttempts, lastMembership, readinessAttempts, lastReadiness,
+      membershipAttempts, lastMembership, readinessAttempts, firstReadiness, lastReadiness,
     })})); }
     catch (error) { retainReportingFailure(error); }
     // All owned groups begin shutdown together; one child cannot delay the

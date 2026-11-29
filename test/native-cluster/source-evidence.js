@@ -7,6 +7,7 @@ import {constants, openSync, fstatSync, ftruncateSync, writeFileSync, closeSync}
 import {isAbsolute, join, resolve} from 'node:path';
 import {createDemoSnapshotReader} from '../../examples/native-cluster/demo-snapshot-evidence.js';
 import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-selection.js';
+import {copyDemoReadinessDetails} from '../../examples/native-cluster/demo-readiness-details.js';
 
 const DIAGNOSTIC_PHASES = ['initialization', 'operation', 'protocol', 'cleanup'];
 function observationFields(value, names) {
@@ -26,7 +27,7 @@ function observationFields(value, names) {
 function projectStartupObservation(value) {
   if (value === undefined || value === null) return null;
   const result = observationFields(value,
-    ['membershipAttempts', 'lastMembership', 'readinessAttempts', 'lastReadiness']);
+    ['membershipAttempts', 'lastMembership', 'readinessAttempts', 'firstReadiness', 'lastReadiness']);
   for (const counter of [result.membershipAttempts, result.readinessAttempts]) {
     assert(Number.isSafeInteger(counter) && counter >= 0, 'Invalid startup observation attempt count');
   }
@@ -52,12 +53,19 @@ function projectStartupObservation(value) {
     }
     result.lastMembership = {...last, rows};
   }
-  if (result.lastReadiness !== null) {
-    const last = observationFields(result.lastReadiness, ['round', 'elapsedMs', 'ready']);
-    roundAndTime(last);
-    assert(typeof last.ready === 'boolean', 'Invalid startup readiness observation');
-    result.lastReadiness = last;
+  for (const name of ['firstReadiness', 'lastReadiness']) {
+    if (result[name] === null) continue;
+    const record = observationFields(result[name], ['round', 'elapsedMs', 'ready', 'details']);
+    roundAndTime(record);
+    assert(typeof record.ready === 'boolean', 'Invalid startup readiness observation');
+    result[name] = {...record, details: copyDemoReadinessDetails(record.details)};
   }
+  assert.equal(result.firstReadiness === null, result.lastReadiness === null,
+    'Startup readiness observations require paired absence');
+  if (result.firstReadiness !== null) assert(result.readinessAttempts > 0 &&
+    result.firstReadiness.round <= result.lastReadiness.round &&
+    result.firstReadiness.elapsedMs <= result.lastReadiness.elapsedMs,
+  'Startup readiness observations must retain their original order');
   return result;
 }
 

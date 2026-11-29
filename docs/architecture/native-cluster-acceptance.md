@@ -1,10 +1,10 @@
 # Native cluster acceptance
 
 **Current status:** the source-development trial selects
-[Lagrange PR #240](https://github.com/psvensson/lagrange/pull/240) snapshot
-`7d0229e`, resolved on 2026-11-29, and awaits exact-head live acceptance.
-The upstream PR was an open draft at resolution; this trial does not accept or
-merge it.
+[the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
+`22b502ad`, selected on 2026-11-29, and awaits exact-head live acceptance.
+The selection is fixed to the source measured in the upstream warm GCP
+comparison. It is distinct from the prior PR #240 and main snapshots.
 No successful source cluster navigation, authorization or unchanged-history
 result is claimed yet. The historical
 published-package lane remains blocked before image creation; Bead `llh`
@@ -15,7 +15,7 @@ for either live result.
 
 | Lane | Trigger | Exact runtime identity | Images |
 | --- | --- | --- | --- |
-| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `7d0229e0237858c25fbbf59cdb18141bf801e034`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | `Published package acceptance (manual) / published-native-cluster` | Explicit `workflow_dispatch` | Locked `lagrange-server@0.4.0`, gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 This is a deliberate development-acceptance contract. The manual package proof
@@ -40,10 +40,14 @@ ignored source additions, the tracked lock and the declared public entry.
 Installed root dependencies are permitted. Source mode does not resolve the
 published package; failures do not select an alternative backend.
 
-The current trial fixes the PR #240 revision resolved on 2026-11-29 to the exact
-source identity above, even if the upstream branch advances. Its manifest still
-says `0.4.2`, so the version alone does not distinguish it from the previously
-tested main `ab347e9` or release `657b7e3` snapshots. The
+The current trial fixes the performance candidate selected on 2026-11-29 to the
+exact source identity above, even if its upstream branch advances. The
+[retained warm GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
+identifies `22b502ad` as the measured candidate against control `9fe9e47ba`.
+Those transaction measurements concern a ready cluster; they do not establish
+this one-host fresh startup or the native application journey. Its manifest
+still says `0.4.2`, so the version alone does not distinguish it from the prior
+PR #240 `7d0229e`, main `ab347e9` or release `657b7e3` snapshots. The
 public embedding, host/formation configuration and readiness contract remain
 compatible with the existing harness. Upstream changes do not establish a live
 Object Environment result; this fresh-directory proof still requires its own
@@ -69,16 +73,27 @@ Workers start sequentially. The cohort requires exactly the expected three
 active node IDs and retains all worker liveness checks. It then reads only the
 seed's public `/readyz`, because that node's application handle installs and
 serves the graph. The
-[pinned public probe contract](https://github.com/psvensson/lagrange/blob/7d0229e0237858c25fbbf59cdb18141bf801e034/docs/bootstrap-readiness-probes.md)
+[pinned public probe contract](https://github.com/psvensson/lagrange/blob/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778/docs/bootstrap-readiness-probes.md)
 owns readiness. OE does not infer it from membership, leases or private
 publication rows.
 
 Each probe covers headers and body under at most five seconds and a 64 KiB body
 bound, within the original remaining startup time. HTTP 200 with `ready: true`
 permits the next stage. HTTP 503 with `ready: false` permits another read-only
-probe. Redirects, contradictory values, malformed or oversized bodies, held
+probe. Redirects, contradictory status/verdict pairs, malformed or oversized bodies, held
 responses and transport failures fail the run. Joiner serving probes are not
 additional prerequisites for the seed-only application path.
+
+The probe returns one internal `{ready, details}` record; boolean-only results
+are not a second supported contract. `ready` is the strictly validated public
+boolean. The pure
+[`demo-readiness-details.js`](../../examples/native-cluster/demo-readiness-details.js)
+delegate projects only bounded public diagnostics into `details`, using one
+field catalog shared with evidence export. Missing or malformed optional
+diagnostics cannot change either valid serving verdict. In particular, an
+original-seed admission hold may legitimately pair `ready: false` with a
+`TRAFFIC_READY` phase or positive recovery flags; OE does not infer readiness
+from those fields.
 
 [`deployment.js`](../../examples/native-cluster/deployment.js) owns the
 development operator identity, constant-time authentication, real runtime-issued
@@ -142,12 +157,39 @@ sequence and provenance checks succeed. Snapshots contain the generated
 demonstration graph/history. Credentials, configuration, raw process logs and
 the private run directory are excluded. A failure export records the admitted
 identity, topology, stages and bounded failure information without inventing a
-successful later phase. The cohort also retains one bounded startup observation:
-membership-attempt count and latest validated rows, plus readiness-attempt count
-and latest validated boolean. Each result carries its membership round and
-elapsed time. A missing result remains `null`; a readiness result from an older
-round does not describe later membership. This is diagnostic evidence only and
-does not change the startup decision or add a polling history to the phase list.
+successful later phase. The cohort retains one bounded startup-observation
+record: membership-attempt count and latest validated rows, plus readiness-attempt
+count, `firstReadiness` and `lastReadiness`. Both readiness observations are
+`null` until a validated probe completes. Each completed observation is a
+detached immutable `{round, elapsedMs, ready, details}` record. The first is
+assigned once; the latest changes only after another completed validated probe
+within the original guard. Pending or cancelled probes do not fabricate an
+answer. An older readiness round never describes a later membership round.
+These two observations show endpoint differences, not uninterrupted progress or
+stagnation; they add no polling history or per-poll phase events.
+
+The details catalog admits only public phase/state and reason codes, readiness
+and recovery stages, transition/publication counters, recovery/authority flags
+and retry/stability timing. Its projection has the following bounds:
+
+- Strings are ASCII code tokens of 1–128 characters (`A-Z`, `a-z`, `0-9`,
+  underscore, dot, colon or hyphen). Recognizable credential forms and 64-hex
+  secret tokens are excluded.
+- Count fields are nonnegative safe integers. `retryAfterMs` admits finite
+  nonnegative numbers, including fractions. Boolean fields are never coerced.
+- `reasons` and `priorityRecoveryReasonCodes` retain at most 32 code tokens
+  each. `truncatedFields` identifies over-limit arrays explicitly.
+- A missing or malformed optional field is `null`; a real empty reason array
+  remains `[]`. Arrays and records are copied and frozen. Unlisted fields and
+  nested objects are excluded, including seed contact, authority/publication
+  payloads and transaction-recovery outcomes. Internal `progressContract` is
+  not a public HTTP field and is not synthesized.
+
+The exporter validates and copies normalized details through the same catalog,
+without reading accessors or serializing raw responses. Malformed internal
+observation records fail export while preserving the original startup failure.
+These diagnostics never determine admission, alter probe scheduling, or extend
+the original startup deadline.
 
 Completion requires the exact-head automatic source job, ordinary required
 Node/browser/native checks and independent actual-diff review. Passing
@@ -197,7 +239,7 @@ observed the three expected active members and made 577 readiness attempts.
 The last seed result was `ready: false` at 159897 ms; the original 160-second
 startup deadline ended the trial before graph installation or native launch.
 The retained receipt and artifact digest are recorded in that PR. This failed
-release trial does not determine the current PR #240 trial's outcome.
+release trial does not determine the current performance candidate's outcome.
 
 PR #112 also records its separate installed `0.4.2` package failure at
 `runtime-start`. This source-only trial retains the historical `0.4.0` package
@@ -223,9 +265,43 @@ Artifact `15254222973`, SHA-256
 retains this failed source result.
 [Ordinary CI 46122002412](https://github.com/psvensson/lagrange-object-environment/actions/runs/46122002412)
 passed 668 Node tests, 18 browser tests and the full configured native suite.
-Those checks do not establish live source acceptance or determine the new
-PR #240 snapshot's outcome. The current trial preserves the same topology,
+Those checks do not establish live source acceptance or determine the current
+performance candidate's outcome. The current trial preserves the same topology,
 deadlines, public readiness gate and native acceptance requirements.
+
+### PR #240 comparison: 2026-11-29
+
+[OE PR #114](https://github.com/psvensson/lagrange-object-environment/pull/114)
+head `77746d50028a11a8afb2e29513443ff2b3849101` tested Lagrange PR #240
+snapshot `7d0229e0237858c25fbbf59cdb18141bf801e034`, manifest `0.4.2`, with
+the same Images `dc4266c` revision and topology. The actual CI checkout was
+`0574d988c3d336710b81b14cd5746aea4b86bd0f`; its tree matched the reviewed
+consumer head.
+[Source run 46246076450, job 141293408675](https://github.com/psvensson/lagrange-object-environment/actions/runs/46246076450/job/141293408675)
+failed the unchanged 160-second startup gate. Dependency installation, native
+compilation and runtime admission passed; all three worker start commands had
+completed at 17657 ms on the source-run clock.
+
+The cohort recorded 546 membership attempts and 545 readiness attempts. Latest
+membership was round 546 at 160001 ms on the cohort clock, with all three
+expected nodes active and `complete: true`. Latest completed readiness was the
+older round 545 at 159910 ms, with `ready: false`. There is no round-546
+readiness result: the next deadline guard ended the run before another probe.
+The final error was `Demo startup deadline`, while waiting for expected nodes
+and seed serving readiness. Graph installation, native launch and snapshots
+were not reached.
+
+Artifact `15304680756`, SHA-256
+`b4638c505fccfbe9f2de10c247d2fcc1f63449c646932664476d5e6828828ac0`,
+retains the failed manifest and empty diagnostics/receipts arrays, without
+export failures. This older probe discarded public reason/progress fields, so
+empty diagnostics cannot establish that Lagrange supplied no readiness reasons.
+[Ordinary CI 46246076459](https://github.com/psvensson/lagrange-object-environment/actions/runs/46246076459)
+passed 668 Node tests, 18 browser tests and the full configured native suite.
+PR #114 remains a completed failed comparison; it does not discharge source
+acceptance or establish a root cause. Its source omitted the combined
+transaction optimizations measured at `22b502ad`, so this historical trial also
+does not determine the current candidate's outcome.
 
 ## Preserved published-package method
 

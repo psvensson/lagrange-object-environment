@@ -27,12 +27,14 @@ bootstrap, authentication and actual cluster acceptance are separate from the
 native transport/window proofs.
 
 The [local source-development launcher](examples/native-cluster/README.md)
-explicitly selects the [Lagrange PR #240](https://github.com/psvensson/lagrange/pull/240)
-snapshot `7d0229e` (manifest version `0.4.2`, resolved on 2026-11-29) with Images
-`dc4266c` and starts three processes on one declared physical host. This source
-selection awaits exact-head live acceptance; no successful source cluster result
-is claimed yet. The upstream PR was an open draft at resolution, and this trial
-does not accept or merge it. The automatic PR/main
+explicitly selects the [measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
+`22b502ad` (manifest version `0.4.2`, selected on 2026-11-29) with Images
+`dc4266c` and starts three processes on one declared physical host. The upstream
+warm-workload measurements identify this exact candidate; its Object Environment
+startup and live acceptance remain unestablished. The launcher retains bounded
+public readiness reasons and progress from the first and latest completed
+probes. The prior PR #240 trial remains recorded as a failed startup comparison.
+The automatic PR/main
 source gate and the separately invoked published-package
 proof have distinct identities. The historical `lagrange-server@0.4.0` startup
 failure remains open in `llh`; see [the acceptance contract](docs/architecture/native-cluster-acceptance.md).

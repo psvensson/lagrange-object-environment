@@ -1,10 +1,13 @@
 # Isolated native viewer deployment
 
 **Current status:** the source-development trial selects
-[Lagrange PR #240](https://github.com/psvensson/lagrange/pull/240) snapshot
-`7d0229e`, resolved on 2026-11-29, and awaits exact-head live acceptance. No
-successful source cluster run is claimed yet. The upstream PR was an open draft
-at resolution; this trial does not accept or merge it.
+[the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
+`22b502ad`, selected on 2026-11-29, and awaits exact-head live acceptance. Its
+[retained warm GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
+identifies the measured source; it does not establish this local startup or
+native journey. No successful source cluster run is claimed yet. The previous
+PR #240 snapshot's failed startup trial remains preserved in
+[OE PR #114](https://github.com/psvensson/lagrange-object-environment/pull/114).
 The separately retained published-package proof remains blocked before image
 creation by the historical Lagrange startup defect.
 
@@ -20,15 +23,16 @@ The launcher admits one explicit identity pair, defined by
 
 | Choice | Lagrange identity | Images checkout |
 | --- | --- | --- |
-| `--lagrange-checkout PATH --host-id NAME` | Source commit `7d0229e0237858c25fbbf59cdb18141bf801e034`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `--lagrange-checkout PATH --host-id NAME` | Source commit `22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | No source option | Locked `lagrange-server@0.4.0`, package gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 Source selection never resolves the installed package. A missing or invalid
 selection fails; it does not switch to the other choice or to mock storage.
 Manifest admission checks the selected identity's version: source `0.4.2` or
 published package `0.4.0`. The receipt's tagged selection and full revision also
-distinguish this PR snapshot from the previously tested main and release
-snapshots, which also declared `0.4.2`.
+distinguish this performance candidate from the previously tested PR #240,
+main and release snapshots, which also declared `0.4.2`. Selection remains
+fixed even if the upstream performance branch advances.
 This source trial retains the published-package pin and its separate proof.
 
 Source admission requires the repository root, exact HEAD, a clean index and
@@ -79,6 +83,14 @@ and serves this graph. Worker liveness remains required throughout. Only
 HTTP 200 with `ready: true` permits the next stage; HTTP 503 with
 `ready: false` permits another bounded read-only probe. No lower readiness
 state is reconstructed from membership or private control-plane rows.
+
+The same probes retain bounded public reason, phase, stage, publication and
+recovery fields for diagnosis. Optional diagnostic fields cannot change the
+canonical serving verdict. The cohort records the first and latest completed
+readiness observations with their own round and elapsed time; it records no
+polling history. A missing result stays `null`, and an older readiness result
+does not describe a later membership round. The two observations can show an
+endpoint change but cannot prove uninterrupted progress or stagnation.
 
 The seed installs the real Images schema and demonstration graph once.
 Any refusal, including `FORMATION_PENDING` after a ready probe, fails the run
@@ -154,8 +166,11 @@ CI evidence export is opt-in through `OE_SOURCE_EVIDENCE_DIR` and uses a narrow
 allowlist: sanitized `manifest.json`, `diagnostics.json`, `receipts.json`, and
 the two generated-graph snapshots only after independent validation. Credentials,
 worker configuration, raw logs and the entire private run directory are excluded.
+The manifest includes the bounded first/latest readiness details through the
+same field catalog used by the probe; missing or malformed optional fields are
+`null`, and truncated reason arrays are explicitly marked.
 See [the acceptance contract](../../docs/architecture/native-cluster-acceptance.md)
-for proof limits and the historical failure.
+for the diagnostic schema, proof limits and historical failures.
 
 ## Published-package proof
 

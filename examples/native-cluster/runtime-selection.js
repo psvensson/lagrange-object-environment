@@ -20,7 +20,7 @@ export const PUBLISHED_PACKAGE = Object.freeze({
 
 export const SOURCE_DEVELOPMENT = Object.freeze({
   kind: 'source-development', version: '0.4.2',
-  revision: '7d0229e0237858c25fbbf59cdb18141bf801e034',
+  revision: '22b502ad77784f4c7b1ca9d082c6c86cbc9ac778',
   imagesRevision: 'dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7',
   repository: 'psvensson/lagrange',
 });

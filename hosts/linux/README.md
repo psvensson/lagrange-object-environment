@@ -44,16 +44,18 @@ SSO remain outside this viewer. See
 For a fresh local development graph, use the
 [source-development launcher](../../examples/native-cluster/README.md) with
 explicit `--lagrange-checkout` and `--host-id`. It selects Lagrange
-`7d0229e0237858c25fbbf59cdb18141bf801e034`
-([PR #240](https://github.com/psvensson/lagrange/pull/240) as resolved on
-2026-11-29, manifest version `0.4.2`) and Images
+`22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`
+([measured performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
+selected on 2026-11-29, manifest version `0.4.2`) and Images
 `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`, starts three separate processes on
 one actual host, observes the seed's public readiness and attempts graph
 installation once. Configured replication count three does not establish an
 achieved three-host voter or resilience result.
 
-This exact source selection awaits live acceptance. The upstream PR was an open
-draft at resolution; this trial does not accept or merge it. Its automatic
+This exact source selection awaits live acceptance. The upstream warm-workload
+result does not establish this startup or native journey. Bounded public
+readiness details from the first and latest completed probes accompany the
+unchanged serving gate. Its automatic
 PR/main gate requires the actual mapped CLI window, GTK navigation,
 denial, revocation, independent unchanged history and complete cleanup within
 the retained 160-second startup and 500-second acceptance bounds. The viewer's
