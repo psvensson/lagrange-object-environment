@@ -201,7 +201,17 @@ read service has its separate loopback HTTP policy.
 The printed private run directory retains data, provenance and bounded logs.
 Normal cleanup removes its credential. Ordinary logs retain a 4 MiB prefix;
 separate bounded diagnostic records preserve initialization, operation, protocol
-and cleanup failures. Full snapshots use two exclusive mode-600 files capped at
+and cleanup failures, plus the existing worker shutdown ceiling. Before its
+unchanged ten-second forced exit, a worker emits `OE_DEMO_SHUTDOWN_CEILING` on
+the private diagnostic channel. Its `shutdown-ceiling` phase records whether
+initialization or lifecycle stop was pending, stop fulfilled or rejected, or no
+lifecycle was acquired, together with the bound and elapsed milliseconds.
+A fulfilled stop with a ceiling record means the process remained alive after
+that stop returned; it does not identify the resource keeping it alive. A
+pending stop does not by itself establish a lower-runtime defect. This record
+does not extend cleanup or make an abnormal exit successful.
+
+Full snapshots use two exclusive mode-600 files capped at
 1 MiB each, with sequence/length/hash/provenance receipts within the existing
 16 KiB IPC reply bound.
 

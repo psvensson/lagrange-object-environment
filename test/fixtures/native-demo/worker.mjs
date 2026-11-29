@@ -3,8 +3,10 @@ import {dirname, join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createDemoNodeLifecycle} from '../../../examples/native-cluster/demo-node-lifecycle.js';
 import {serveDemoWorker} from '../../../examples/native-cluster/demo-worker-protocol.js';
+import {writeDemoDiagnostic} from '../../../examples/native-cluster/demo-diagnostics.js';
 
 const [mode, log] = process.argv.slice(2);
+const ceilingFixture = mode.startsWith('ceiling-');
 const evidenceDirectory = join(dirname(log), 'evidence');
 mkdirSync(evidenceDirectory, {mode: 0o700});
 const record = (text) => appendFileSync(log, text + '\n');
@@ -17,14 +19,25 @@ if (mode.startsWith('send-')) process.send = (message, callback) => {
 };
 const runtime = {
   async start() { record('start-enter'); if (mode === 'slow-start') await sleep(80); record('started'); },
-  async stop() { record('runtime-close'); if (mode === 'cleanup-errors') throw new Error('raw-cleanup'); },
+  async stop() {
+    record('runtime-close');
+    if (mode === 'ceiling-stop-held') await new Promise(() => {});
+    if (['ceiling-return-live', 'ceiling-reject-live'].includes(mode)) setInterval(() => {}, 1000);
+    if (mode === 'ceiling-reject-live') {
+      record('runtime-rejected'); throw new Error('fixture-stop-rejected');
+    }
+    if (mode === 'cleanup-errors') throw new Error('raw-cleanup');
+    if (ceilingFixture) record('runtime-returned');
+  },
   openApplicationDatabase() { return {async query() { return {rows: []}; }}; },
 };
-serveDemoWorker({async initialize() {
+serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDemoDiagnostic} : {}),
+  async initialize() {
   record('initialize');
+  if (mode === 'ceiling-init-held') await new Promise(() => {});
   if (mode === 'slow-init') await sleep(80);
   record('initialized');
-  return createDemoNodeLifecycle({configuration: {}, role: mode === 'joiner' ? 'joiner' : 'seed',
+  return createDemoNodeLifecycle({configuration: {}, role: mode === 'joiner' || ceilingFixture ? 'joiner' : 'seed',
     evidenceDirectory, createRuntime: () => runtime,
     async createDeployment() {
       record('installed');

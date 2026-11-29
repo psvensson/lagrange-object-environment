@@ -214,7 +214,35 @@ successful later phase. Its manifest records the `local-research` profile,
 physical and modeled topology separately, and numeric source bounds; the final
 source-success receipt also records those bounds. A malformed topology
 declaration fails export while preserving an existing startup failure. The
-cohort retains one bounded startup-observation record: membership-attempt count
+private worker diagnostic channel retains the first record of each of five
+phases: `initialization`, `operation`, `protocol`, `cleanup` and
+`shutdown-ceiling`. Each record remains below 16 KiB and each owner file remains
+bounded to 64 KiB. The parser owns the frozen phase vocabulary; artifact export
+consumes it while independently validating fields, phase uniqueness, bytes and
+redaction. Four maximum bounded error chains plus the fixed small ceiling
+record fit that unchanged owner-file allowance.
+
+At the existing ten-second worker exit timer, `OE_DEMO_SHUTDOWN_CEILING` records
+one observed stage: `initialization-pending`, `lifecycle-pending`,
+`lifecycle-fulfilled`, `lifecycle-rejected` or `lifecycle-unacquired`. The short
+message contains only that stage, configured `boundMs` and monotonic integer
+`elapsedMs`. It is written synchronously through the existing private writer
+before the same failed exit; write failure cannot suppress that exit. The
+timer is still only unrefed after shutdown settles. A fulfilled lifecycle stop
+followed by this record establishes continued process liveness, without naming
+the retained resource. A pending lifecycle stop identifies an unfinished await,
+without proving that a provider violated its own stop contract. Neither outcome
+changes cleanup admission or any worker, guardian or source deadline. The
+underlying recurring shutdown investigation remains Bead `6mt`; a clean run or
+this diagnostic's admission alone does not resolve it.
+
+Actual owned-worker proofs use the production private FD and parser, retain its
+closure alongside process/output/IPC custody, and export an observed ceiling
+record. Held initialization, held stop, returned stop with a live resource,
+rejected stop with a live resource, and clean stop distinguish those states.
+The separate phase preserves an earlier cleanup cause in the same owner file.
+
+The cohort retains one bounded startup-observation record: membership-attempt count
 and latest validated rows, plus readiness-attempt
 count, `firstReadiness` and `lastReadiness`. Both readiness observations are
 `null` until a validated probe completes. Each completed observation is a
