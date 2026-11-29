@@ -6,13 +6,26 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createDemoSnapshotReader} from '../examples/native-cluster/demo-snapshot-evidence.js';
+import {openDemoDiagnostics} from '../examples/native-cluster/demo-diagnostics.js';
+import {SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
+import {exportSourceEvidence} from './native-cluster/source-evidence.js';
 
 const fixture = new URL('./fixtures/native-demo/worker.mjs', import.meta.url);
 async function ownedWorker(t, mode = 'normal') {
   const root = await mkdtemp(join(tmpdir(), 'oe-demo-worker-'));
   const log = join(root, 'events');
-  const child = fork(fixture, [mode, log], {cwd: root, execArgv: [],
-    env: {PATH: process.env.PATH, LC_ALL: 'C'}, stdio: ['ignore', 'pipe', 'pipe', 'ipc']});
+  const privateDiagnostics = mode.startsWith('ceiling-');
+  const records = [], diagnosticFailures = [];
+  const sink = privateDiagnostics ? openDemoDiagnostics(join(root, 'node-0.log.diagnostics'),
+    (error) => diagnosticFailures.push(error), (record) => records.push(record)) : null;
+  let child;
+  try {
+    child = fork(fixture, [mode, log], {cwd: root, execArgv: [],
+      env: {PATH: process.env.PATH, LC_ALL: 'C'},
+      stdio: privateDiagnostics ? ['ignore', 'pipe', 'pipe', 'ipc', 'pipe'] : ['ignore', 'pipe', 'pipe', 'ipc']});
+  } catch (error) {
+    sink?.close(); await rm(root, {recursive: true, force: true}); throw error;
+  }
   const messages = []; let stderr = '', stdout = '', closed = false;
   child.on('message', (message) => messages.push(message));
   child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-65536); });
@@ -21,9 +34,9 @@ async function ownedWorker(t, mode = 'normal') {
   // Node 22 can omit ChildProcess.close after a parent-initiated IPC
   // disconnect. Observe all public custody facts, never exit alone.
   const close = new Promise((resolve) => {
-    let status, outputClosed = false, errorClosed = false, ipcClosed = false;
+    let status, outputClosed = false, errorClosed = false, ipcClosed = false, diagnosticClosed = !sink;
     const settle = () => {
-      if (status && outputClosed && errorClosed && ipcClosed) {
+      if (status && outputClosed && errorClosed && ipcClosed && diagnosticClosed) {
         closed = true; resolve(status);
       }
     };
@@ -31,6 +44,11 @@ async function ownedWorker(t, mode = 'normal') {
     child.stdout.once('close', () => { outputClosed = true; settle(); });
     child.stderr.once('close', () => { errorClosed = true; settle(); });
     child.once('disconnect', () => { ipcClosed = true; settle(); });
+    if (sink) {
+      child.stdio[4].on('data', (chunk) => sink.write(chunk));
+      child.stdio[4].on('error', (error) => diagnosticFailures.push(error));
+      child.stdio[4].once('close', () => { sink.close(); diagnosticClosed = true; settle(); });
+    }
   });
   t.after(async () => { if (!closed) child.kill('SIGKILL'); await close;
     await rm(root, {recursive: true, force: true}); });
@@ -44,7 +62,7 @@ async function ownedWorker(t, mode = 'normal') {
     }
     throw new Error('Worker fixture deadline: ' + stderr);
   }
-  return {root, child, close, events, until, messages,
+  return {root, child, close, events, until, messages, records, diagnosticFailures,
     get stderr() { return stderr; }, get stdout() { return stdout; },
     async ready() { await until(() => messages.some((m) => m.event === 'worker-ready')); },
     async request(id, command) {
@@ -53,6 +71,67 @@ async function ownedWorker(t, mode = 'normal') {
     },
   };
 }
+
+for (const [mode, stage, receipt] of [
+  ['ceiling-init-held', 'initialization-pending', 'initialize'],
+  ['ceiling-stop-held', 'lifecycle-pending', 'runtime-close'],
+  ['ceiling-return-live', 'lifecycle-fulfilled', 'runtime-returned'],
+  ['ceiling-reject-live', 'lifecycle-rejected', 'runtime-rejected'],
+]) {
+  test(`the actual private shutdown ceiling reports ${stage}`, {timeout: 5000}, async (t) => {
+    const worker = await ownedWorker(t, mode);
+    if (mode === 'ceiling-init-held') {
+      await worker.until(async () => (await worker.events()).includes('initialize'));
+    } else { await worker.ready(); await worker.request(1, 'start'); }
+    worker.child.kill('SIGTERM');
+    await worker.until(async () => (await worker.events()).includes(receipt));
+    assert.deepEqual(await worker.close, {code: 1, signal: null});
+    assert.deepEqual(worker.diagnosticFailures, []);
+    assert.equal(worker.stderr, '', 'the pre-exit observation must use the private diagnostic FD');
+    assert.equal(worker.stdout, '');
+    const ceiling = worker.records.filter((record) => record.phase === 'shutdown-ceiling');
+    assert.equal(ceiling.length, 1);
+    assert.equal(ceiling[0].event, 'demo-worker-failure');
+    assert.equal(ceiling[0].errors.length, 1);
+    const error = ceiling[0].errors[0];
+    assert.equal(error.name, 'Error');
+    assert.equal(error.code, 'OE_DEMO_SHUTDOWN_CEILING');
+    const match = /^stage=([a-z-]+); boundMs=(\d+); elapsedMs=(\d+)$/.exec(error.message);
+    assert.ok(match, 'fixed bounded observation fields, without arbitrary runtime data');
+    assert.equal(match[1], stage);
+    assert.equal(Number(match[2]), 250);
+    assert.ok(Number.isSafeInteger(Number(match[3])) && Number(match[3]) >= 0);
+    if (mode === 'ceiling-reject-live') {
+      assert.deepEqual(worker.records.map((record) => record.phase), ['cleanup', 'shutdown-ceiling']);
+      assert.ok(worker.records[0].errors.some((error) => error.message === 'fixture-stop-rejected'));
+    } else assert.equal(worker.records.length, 1);
+
+    if (mode === 'ceiling-return-live') {
+      // This is the admitted record written by the actual worker over FD 4,
+      // not a constructed diagnostic standing in for the production channel.
+      const directory = join(worker.root, 'export');
+      const failure = new Error('Owned worker reached its shutdown ceiling');
+      const manifest = await exportSourceEvidence({directory, runDirectory: worker.root,
+        selection: {...SOURCE_DEVELOPMENT, specifier: 'file:///admitted/lagrange/src/public-api.js'},
+        phases: [], durationMs: Number(match[3]), failure, failureStage: 'Stopping the demo processes'});
+      assert.equal(manifest.outcome, 'failed');
+      assert.deepEqual(manifest.exportFailures, []);
+      assert.deepEqual(JSON.parse(await readFile(join(directory, 'diagnostics.json'), 'utf8')),
+        [{owner: 'node-0', phase: 'shutdown-ceiling', errors: ceiling[0].errors}]);
+    }
+  });
+}
+
+test('a clean stop exits without spending the armed shutdown ceiling', {timeout: 5000}, async (t) => {
+  const worker = await ownedWorker(t, 'ceiling-clean');
+  await worker.ready(); await worker.request(1, 'start');
+  worker.child.kill('SIGTERM');
+  assert.deepEqual(await worker.close, {code: 0, signal: null});
+  assert.equal((await worker.events()).at(-1), 'runtime-returned');
+  assert.deepEqual(worker.records, []);
+  assert.deepEqual(worker.diagnosticFailures, []);
+  assert.equal(worker.stderr, '');
+});
 
 for (const mode of ['slow-init', 'slow-start', 'slow-listen']) {
   test(`parent disconnect during ${mode} retains acquisitions and never disconnects twice`, {timeout: 5000}, async (t) => {

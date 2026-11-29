@@ -8,6 +8,7 @@ import {createDemoTopology} from '../examples/native-cluster/demo-config.js';
 import {SOURCE_DEVELOPMENT_BOUNDS} from '../examples/native-cluster/demo-limits.js';
 import {SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
 import {projectDemoReadinessDetails} from '../examples/native-cluster/demo-readiness-details.js';
+import {openDemoDiagnostics} from '../examples/native-cluster/demo-diagnostics.js';
 import {exportSourceEvidence, finalizeSourceEvidence, sourceFailureRecords} from './native-cluster/source-evidence.js';
 
 const selection = {...SOURCE_DEVELOPMENT, specifier: 'file:///admitted/lagrange/src/public-api.js'};
@@ -165,6 +166,56 @@ test('early runtime failure exports its admitted identity, failing stage and act
   const evidence = JSON.parse(await readFile(join(f.directory, 'diagnostics.json'), 'utf8'));
   assert.equal(evidence[0].errors[0].code, 'FORMATION_PENDING');
 });
+
+test('four maximum producer chains plus the fixed ceiling record fit the existing private evidence bound', async (t) => {
+  const f = await fixture(t), text = '\u0000'.repeat(96);
+  const records = ['initialization', 'operation', 'protocol', 'cleanup'].map((phase) => ({
+    event: 'demo-worker-failure', phase,
+    errors: Array.from({length: 8}, () => ({name: text, code: text, message: text})),
+  }));
+  records.push({event: 'demo-worker-failure', phase: 'shutdown-ceiling', errors: [{
+    name: 'Error', code: 'OE_DEMO_SHUTDOWN_CEILING',
+    message: 'stage=lifecycle-fulfilled; boundMs=10000; elapsedMs=10001',
+  }]});
+  const lines = records.map((record) => JSON.stringify(record));
+  for (const line of lines) assert.ok(Buffer.byteLength(line) < 16384);
+  const bytes = lines.join('\n') + '\n';
+  assert.ok(Buffer.byteLength(bytes) < 65536, 'no increase to the owner-file bound');
+  const failures = [];
+  const sink = openDemoDiagnostics(join(f.runDirectory, 'node-0.log.diagnostics'), (error) => failures.push(error));
+  sink.write(Buffer.from(bytes)); sink.close();
+  assert.deepEqual(failures, []);
+  const manifest = await exportSourceEvidence({...f, failure: new Error('cleanup failed'), failureStage: 'cleanup'});
+  assert.equal(manifest.outcome, 'failed');
+  assert.deepEqual(manifest.exportFailures, []);
+  assert.deepEqual(JSON.parse(await readFile(join(f.directory, 'diagnostics.json'), 'utf8')),
+    records.map(({phase, errors}) => ({owner: 'node-0', phase, errors})));
+});
+
+for (const invalid of ['unknown-phase', 'duplicate-phase', 'six-phases', 'oversized-record']) {
+  test(`source diagnostic admission rejects ${invalid} within the private file bound`, async (t) => {
+    const f = await fixture(t);
+    const record = {event: 'demo-worker-failure', phase: 'shutdown-ceiling',
+      errors: [{name: 'Error', code: 'OE_DEMO_SHUTDOWN_CEILING', message: 'fixed observation'}]};
+    let bytes = JSON.stringify(record) + '\n';
+    if (invalid === 'unknown-phase') bytes = JSON.stringify({...record, phase: 'foreign'}) + '\n';
+    if (invalid === 'duplicate-phase') bytes += bytes;
+    if (invalid === 'six-phases') bytes = ['initialization', 'operation', 'protocol', 'cleanup',
+      'shutdown-ceiling', 'foreign'].map((phase) => JSON.stringify({...record, phase})).join('\n') + '\n';
+    if (invalid === 'oversized-record') bytes = ' '.repeat(16384) + bytes;
+    assert.ok(Buffer.byteLength(bytes) < 65536);
+    await writeFile(join(f.runDirectory, 'node-0.log.diagnostics'), bytes, {mode: 0o600});
+    const failure = new Error('original cleanup failure');
+    await assert.rejects(exportSourceEvidence({...f, failure, failureStage: 'cleanup'}), /export failed/);
+    const manifest = JSON.parse(await readFile(join(f.directory, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.outcome, 'failed');
+    assert.equal(manifest.failures[0].message, failure.message);
+    assert.ok(manifest.exportFailures.length > 0);
+    const records = JSON.parse(await readFile(join(f.directory, 'diagnostics.json'), 'utf8'));
+    assert.ok(records.every((entry) => entry.phase !== 'foreign'));
+    assert.equal(new Set(records.map((entry) => entry.phase)).size, records.length);
+  });
+}
 
 for (const invalid of ['truncated', 'wrong-hash', 'symlink', 'receipt-sequence']) {
   test(`export rejects ${invalid} snapshot evidence and writes a failed manifest without copying it`, async (t) => {

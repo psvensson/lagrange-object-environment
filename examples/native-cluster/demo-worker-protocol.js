@@ -1,5 +1,7 @@
 // Private process boundary delegate of the Native demo launcher. Diagnostics
 // stay in the private run log; IPC exposes only bounded control outcomes.
+import {performance} from 'node:perf_hooks';
+
 function diagnostic(error, phase) {
   const seen = new Set();
   const records = [];
@@ -45,10 +47,22 @@ export function serveDemoWorker({initialize, endpoint = process, shutdownMs = 10
   function stop() {
     stopping = true;
     shutdown ??= (async () => {
-      const ceiling = setTimeout(() => endpoint.exit(1), shutdownMs);
+      const started = performance.now();
+      let stage = 'initialization-pending';
+      const ceiling = setTimeout(() => {
+        const elapsedMs = Math.max(0, Math.floor(performance.now() - started));
+        const error = new Error(`stage=${stage}; boundMs=${shutdownMs}; elapsedMs=${elapsedMs}`);
+        error.code = 'OE_DEMO_SHUTDOWN_CEILING';
+        try { report(error, 'shutdown-ceiling'); }
+        finally { endpoint.exit(1); }
+      }, shutdownMs);
       try {
         try { await initialization; } catch { /* Initialization caller reports it. */ }
-        try { await lifecycle?.stop(); } catch (error) { report(error, 'cleanup'); }
+        if (lifecycle) {
+          stage = 'lifecycle-pending';
+          try { await lifecycle.stop(); stage = 'lifecycle-fulfilled'; }
+          catch (error) { stage = 'lifecycle-rejected'; report(error, 'cleanup'); }
+        } else stage = 'lifecycle-unacquired';
       } finally {
         if (endpoint.connected) {
           try { endpoint.disconnect(); } catch (error) { report(error, 'cleanup'); }

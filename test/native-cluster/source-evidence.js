@@ -10,8 +10,8 @@ import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-se
 import {copyDemoReadinessDetails} from '../../examples/native-cluster/demo-readiness-details.js';
 import {copyDemoTopology} from '../../examples/native-cluster/demo-config.js';
 import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
+import {DEMO_DIAGNOSTIC_PHASES} from '../../examples/native-cluster/demo-diagnostics.js';
 
-const DIAGNOSTIC_PHASES = ['initialization', 'operation', 'protocol', 'cleanup'];
 function observationFields(value, names) {
   assert(value && typeof value === 'object' && !Array.isArray(value) &&
     [Object.prototype, null].includes(Object.getPrototypeOf(value)), 'Invalid startup observation record');
@@ -124,13 +124,13 @@ async function readDiagnostics(runDirectory) {
       if (!bytes?.length) continue;
       const lines = new TextDecoder('utf-8', {fatal: true}).decode(bytes).split('\n');
       assert.equal(lines.pop(), '', 'Private diagnostics must contain complete records');
-      assert(lines.length <= 4, 'Private diagnostics exceeded their phase count');
+      assert(lines.length <= DEMO_DIAGNOSTIC_PHASES.length, 'Private diagnostics exceeded their phase count');
       const phases = new Set();
       for (const line of lines) {
         assert(Buffer.byteLength(line) < 16384, 'Private diagnostic record is oversized');
         const record = JSON.parse(line);
         assert(record && Object.keys(record).length === 3 && record.event === 'demo-worker-failure' &&
-          DIAGNOSTIC_PHASES.includes(record.phase) && !phases.has(record.phase) && Array.isArray(record.errors) &&
+          DEMO_DIAGNOSTIC_PHASES.includes(record.phase) && !phases.has(record.phase) && Array.isArray(record.errors) &&
           record.errors.length > 0 && record.errors.length <= 8 && record.errors.every((error) => error &&
             Object.keys(error).length === 3 && ['name', 'code', 'message'].every((key) =>
               typeof error[key] === 'string' && error[key].length <= 96)), 'Invalid private diagnostic record');
