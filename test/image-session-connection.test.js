@@ -134,13 +134,17 @@ test('invalid Session identity envelopes terminally fence before publishing any 
   }
 });
 
-test('the first changed principal fences every concurrent delivery and abort-listener reentry', async () => {
-  const wrong = deferred(), old = deferred(), sent = [];
+test('the first changed principal fences every concurrent delivery and abort-listener reentry', async (t) => {
+  const wrong = deferred(), old = deferred(), sent = [], settled = [];
   const c = connection((body, {signal}) => {
     sent.push({body, signal});
     if (body.operation === 'session') return success(null);
-    return body.objectId === 'wrong' ? wrong.promise : old.promise;
+    return (body.objectId === 'wrong' ? wrong.promise : old.promise).then((reply) => {
+      settled.push(body.objectId);
+      return reply;
+    });
   });
+  t.after(async () => { c.close(); wrong.resolve(success({})); old.resolve(success({})); await tick(); });
   await c.openSession();
   let duringAbort;
   c.signal.addEventListener('abort', () => {
@@ -154,10 +158,14 @@ test('the first changed principal fences every concurrent delivery and abort-lis
   wrong.resolve(success({secret: 'other principal result'}, 'bob'));
   await changedRefused; await earlierRefused; await duringAbort;
   assert.equal(imageReadFailureCode(c.signal.reason), 'INVALID_RESPONSE');
-  assert.ok(sent.slice(1).every(({signal}) => signal.aborted));
+  assert.deepEqual(settled, ['wrong'], 'the offending transport completed before its response could be validated');
+  const heldRequest = sent.find(({body}) => body.objectId === 'old');
+  assert.equal(heldRequest.signal.aborted, true);
+  assert.equal(heldRequest.signal.reason, c.signal.reason, 'the still-pending delivery receives the first terminal reason');
   assert.equal(c.pendingRequests, 1, 'old transport remains owned even though delivery is fenced');
   old.resolve(success({late: true}));
   await tick();
+  assert.deepEqual(settled, ['wrong', 'old']);
   assert.equal(c.pendingRequests, 0);
   assert.equal(sent.length, 3, 'reentrant read dispatched no request');
   c.close();
