@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::{
     io::{BufRead, Read, Write},
     net::{TcpListener, TcpStream},
+    process::{Command, Output, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -17,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 const TOKEN: &str = "native-viewer-test-only";
+const SWEDISH_LOCALE: &str = "sv_SE.UTF-8";
 struct Hold {
     operation: String,
     entered: mpsc::Sender<()>,
@@ -391,26 +393,22 @@ fn real_gtk_viewer_and_existing_binary() {
 }
 fn binary(fixture: &Fixture) {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
     let executable = env!("CARGO_BIN_EXE_lagrange-host-linux");
-    let help = Command::new(executable)
-        .args(["view", "--help"])
-        .output()
-        .unwrap();
+    let help = bounded_output(Command::new(executable).args(["view", "--help"]));
     assert!(help.status.success());
     assert!(String::from_utf8(help.stdout)
         .unwrap()
         .contains("--credential-file"));
-    let invalid = Command::new(executable)
-        .args(["view", "--endpoint"])
-        .output()
-        .unwrap();
+    let invalid = bounded_output(Command::new(executable).args(["view", "--endpoint"]));
     assert!(!invalid.status.success());
     let credential = std::env::temp_dir().join(format!("native-viewer-cli-{}", std::process::id()));
     std::fs::write(&credential, TOKEN).unwrap();
     std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let reads_before = fixture.reads().len();
+    let mut command = Command::new(executable);
+    comma_decimal_environment(&mut command);
     let mut child = ChildGuard(
-        Command::new(executable)
+        command
             .args([
                 "view",
                 "--endpoint",
@@ -422,6 +420,7 @@ fn binary(fixture: &Fixture) {
                 "--credential-file",
             ])
             .arg(&credential)
+            .args(["--member", "root"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -442,8 +441,10 @@ fn binary(fixture: &Fixture) {
     assert_eq!(
         ready.unwrap(),
         "{\"event\":\"native-viewer-ready\"}",
-        "actual binary signals only after Project read and mapped GTK window"
+        "actual binary signals only after requested navigation and mapped GTK window"
     );
+    assert_eq!(&fixture.reads()[reads_before..], ["project", "root"],
+        "hostile-locale actual executable uses the ordinary member activation path");
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
     let limit = Instant::now() + Duration::from_secs(9);
     let status = loop {
@@ -468,6 +469,121 @@ fn binary(fixture: &Fixture) {
     assert!(status.success(), "native exit {status}: {stderr}");
     assert!(!stderr.contains(TOKEN));
     std::fs::remove_file(credential).unwrap();
+}
+
+// Set only each child's environment. Mutating libc locale in a libtest worker
+// would race with the harness and the other native test threads.
+fn clear_locale_overrides(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(|key| key.starts_with("LC_")) {
+            command.env_remove(key);
+        }
+    }
+    command.env_remove("LANGUAGE").env_remove("PANGO_LANGUAGE");
+}
+
+fn comma_decimal_environment(command: &mut Command) {
+    clear_locale_overrides(command);
+    command.env("LANG", SWEDISH_LOCALE)
+        .env("LC_ALL", SWEDISH_LOCALE)
+        .env("LC_NUMERIC", SWEDISH_LOCALE);
+}
+
+// Every short diagnostic child has an absolute deadline, bounded concurrent
+// pipe readers, and kill/wait custody on failure. It cannot hang the native gate
+// or block itself on a full stderr pipe before its timeout is observed.
+fn bounded_output(command: &mut Command) -> Output {
+    const OUTPUT_LIMIT: u64 = 16 * 1024;
+    fn read_output(pipe: impl Read) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+    let mut child = ChildGuard(command.stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("spawn bounded native diagnostic"));
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out = thread::spawn(move || read_output(stdout));
+    let err = thread::spawn(move || read_output(stderr));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Err(error) => break Err(format!("wait for native diagnostic: {error}")),
+            Ok(None) if Instant::now() >= deadline => break Err("native diagnostic exceeded 10s".into()),
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    if status.is_err() {
+        let _ = child.kill();
+        child.wait().expect("reap failed native diagnostic");
+    }
+    let stdout = out.join().expect("native stdout reader").expect("read native stdout");
+    let stderr = err.join().expect("native stderr reader").expect("read native stderr");
+    assert!(stdout.len() <= OUTPUT_LIMIT as usize && stderr.len() <= OUTPUT_LIMIT as usize,
+        "native diagnostic exceeded its output limit");
+    let status = status.unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&stderr)));
+    Output { status, stdout, stderr }
+}
+
+fn assert_swedish(locale: &Value) {
+    assert!(matches!(locale.as_str(), Some("sv_SE.UTF-8" | "sv_SE.utf8")),
+        "actual Swedish UTF-8 locale required, got {locale}");
+}
+
+#[test]
+fn existing_binary_preserves_locale_and_numeric_json_after_gtk() {
+    let mut preflight = Command::new("locale");
+    preflight.arg("decimal_point");
+    comma_decimal_environment(&mut preflight);
+    let preflight = bounded_output(&mut preflight);
+    assert!(preflight.status.success(), "install/generate sv_SE.UTF-8 before native tests: {}",
+        String::from_utf8_lossy(&preflight.stderr));
+    assert_eq!(String::from_utf8(preflight.stdout).unwrap().trim(), ",",
+        "sv_SE.UTF-8 must be installed and active; a C-locale fallback is not a proof");
+
+    let executable = env!("CARGO_BIN_EXE_lagrange-host-linux");
+    for all_categories in [true, false] {
+        let mut command = Command::new(executable);
+        command.arg("check-locale");
+        clear_locale_overrides(&mut command);
+        if all_categories {
+            // LC_ALL overrides the apparently protective LC_NUMERIC=C. Only
+            // production initialization can establish the actual numeric C.
+            command.env("LC_ALL", SWEDISH_LOCALE).env("LANG", "C").env("LC_NUMERIC", "C");
+        } else {
+            command.env("LANG", SWEDISH_LOCALE).env("LC_NUMERIC", SWEDISH_LOCALE).env("LC_TIME", "C");
+        }
+        let output = bounded_output(&mut command);
+        assert!(output.status.success(), "locale diagnostic failed: {}",
+            String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.lines().count(), 1, "one bounded diagnostic record");
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["protocol"], "native-locale-check/v1");
+        assert_eq!(report.as_object().unwrap().len(), 4, "fixed diagnostic schema");
+        assert_eq!(report["beforeGtk"], report["afterGtk"], "GTK must not reset locale");
+        let locale = &report["afterGtk"];
+        assert_eq!(locale.as_object().unwrap().len(), 6);
+        assert_eq!(locale["numeric"], "C");
+        assert_eq!(locale["decimalPoint"], ".");
+        assert_swedish(&locale["ctype"]);
+        assert_swedish(&locale["messages"]);
+        if all_categories {
+            assert_swedish(&locale["time"]);
+            assert_eq!(locale["monday"], "måndag", "LC_TIME must affect actual libc output");
+        } else {
+            assert_eq!(locale["time"], "C");
+            assert_eq!(locale["monday"], "Monday", "explicit nonnumeric category override survives");
+        }
+        // Expectations live in Rust: no co-wrong JS parsing or length-only
+        // check can mask corruption of the first number in [0,1].
+        assert_eq!(report["json"], json!({"array": [0, 1], "fractions": [1.5, -2.75, 0.0625]}));
+    }
+    let rejected = bounded_output(Command::new(executable).args(["check-locale", "unexpected"]));
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("check-locale accepts no arguments."));
 }
 
 struct ChildGuard(std::process::Child);

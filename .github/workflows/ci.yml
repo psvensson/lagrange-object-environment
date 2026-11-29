@@ -118,7 +118,9 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libssl-dev \
             mesa-vulkan-drivers libgl1-mesa-dri vulkan-tools \
-            libgtk-4-dev xvfb
+            libgtk-4-dev xvfb locales
+          sudo localedef -i sv_SE -f UTF-8 sv_SE.UTF-8
+          test "$(LC_ALL=sv_SE.UTF-8 locale decimal_point)" = ','
       # These five gates consume only the checked-in portable artifact (the first is the pin itself). Run
       # them before a sibling checkout exists so accidental repository-tree
       # fallback is an executable CI failure, not merely a code-review claim.
@@ -159,6 +161,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24" \
             cargo test --locked \
               --test host_runtime_structural_guard \
+              --test native_viewer \
               --test js_env_renderer_port \
               --test l3_coexistence \
               --test js_env_acceptance \

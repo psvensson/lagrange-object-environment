@@ -1,19 +1,115 @@
-//! Manual native-host driver (L1 spike). Runs one Component instance on
-//! box.glb offscreen, prints the pinned Component hash + frame stats + mesh
-//! pixel count, and asserts the frame is non-blank. Usage:
+//! Native process bootstrap, viewer, and manual offscreen Component driver.
+//! `view` opens the native Project viewer; `check-locale` reports effective
+//! locale categories across GTK initialization and the embedded JSON parser.
+//! The default driver runs one Component instance on box.glb offscreen:
 //!
 //!   cargo run --release --locked [-- --asset box|box-big --frames N --width W --height H --dump-ppm PATH]
 //!
 //! (`rust-toolchain.toml` selects the pinned compiler; do not bypass it with
 //! `rustup run stable`, and keep `--locked` so Cargo.lock is never rewritten.)
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ffi::CStr};
 
-use lagrange_host_linux::{box_big_glb_bytes, box_glb_bytes, component_hash, mesh_pixels, GlbHost};
+use lagrange_host_linux::{
+    box_big_glb_bytes, box_glb_bytes, component_hash,
+    js_env::{
+        actor::{JsEnvActor, ShutdownOutcome},
+        EmbeddedLoader,
+    },
+    mesh_pixels, GlbHost,
+};
+use serde_json::{json, Value};
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // SAFETY: this is the first application action in synchronous main, before
+    // logging, GTK, executor construction, or any application worker exists.
+    unsafe {
+        initialize_process_locale()?;
+    }
     env_logger::init();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+/// Sole production owner of the process locale. No caller may change it later.
+///
+/// # Safety
+/// Call exactly once at process startup, before GTK or any worker is started:
+/// libc locale mutation is process-global and is not thread-safe.
+unsafe fn initialize_process_locale() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) }.is_null(),
+        "Cannot initialize the native process locale from the environment."
+    );
+    anyhow::ensure!(
+        !unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) }.is_null(),
+        "Cannot establish the native C numeric locale."
+    );
+    // GTK otherwise calls setlocale(LC_ALL, "") and undoes the numeric override.
+    // Its pre-init API preserves the other categories selected above.
+    gtk4::disable_setlocale();
+    Ok(())
+}
+
+// These are read-only observations of the frozen process locale. Copy each C
+// string immediately, before another libc query can reuse its backing storage.
+unsafe fn locale_text(value: *const libc::c_char) -> anyhow::Result<String> {
+    anyhow::ensure!(!value.is_null(), "Cannot inspect the native process locale.");
+    unsafe { CStr::from_ptr(value) }
+        .to_str()
+        .map(str::to_owned)
+        .map_err(|_| anyhow::anyhow!("Native locale diagnostic text is not UTF-8."))
+}
+
+fn locale_snapshot() -> anyhow::Result<Value> {
+    let category =
+        |category| unsafe { locale_text(libc::setlocale(category, std::ptr::null())) };
+    let numeric = category(libc::LC_NUMERIC)?;
+    let ctype = category(libc::LC_CTYPE)?;
+    let messages = category(libc::LC_MESSAGES)?;
+    let time = category(libc::LC_TIME)?;
+    let decimal_point = unsafe {
+        let conventions = libc::localeconv();
+        anyhow::ensure!(!conventions.is_null(), "Cannot inspect numeric conventions.");
+        locale_text((*conventions).decimal_point)?
+    };
+    let monday = unsafe { locale_text(libc::nl_langinfo(libc::DAY_2))? };
+    Ok(json!({"numeric": numeric, "ctype": ctype, "messages": messages,
+        "time": time, "decimalPoint": decimal_point, "monday": monday}))
+}
+
+async fn check_locale() -> anyhow::Result<()> {
+    let before = locale_snapshot()?;
+    gtk4::init().map_err(|_| anyhow::anyhow!("Cannot open the native display."))?;
+    let after = locale_snapshot()?;
+    let actor = JsEnvActor::spawn(EmbeddedLoader::new()).map_err(anyhow::Error::msg)?;
+    let parsed = actor
+        .eval_async("({array: JSON.parse('[0,1]'), fractions: JSON.parse('[1.5,-2.75,6.25e-2]')})")
+        .await
+        .map_err(|_| anyhow::anyhow!("Native locale JSON evaluation failed."))
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(anyhow::Error::from));
+    // Even evaluation or result-decoding failure must drain and join the actor.
+    let shutdown = actor.shutdown().await;
+    anyhow::ensure!(
+        shutdown == ShutdownOutcome::Clean,
+        "Native locale diagnostic actor shutdown was incomplete."
+    );
+    let report = json!({"protocol": "native-locale-check/v1",
+        "beforeGtk": before, "afterGtk": after, "json": parsed?});
+    println!("{}", serde_json::to_string(&report)?);
+    Ok(())
+}
+
+async fn run() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("check-locale") {
+        anyhow::ensure!(
+            std::env::args().count() == 2,
+            "check-locale accepts no arguments."
+        );
+        return check_locale().await;
+    }
     if std::env::args().nth(1).as_deref() == Some("view") {
         return lagrange_host_linux::native_viewer::cli::run(
             std::env::args().skip(2).collect(), tokio::runtime::Handle::current());

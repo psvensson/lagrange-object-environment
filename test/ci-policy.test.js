@@ -141,6 +141,27 @@ test('ci policy: the browser proof step is bounded, runs only the proof, and the
   exactlyOneTimeout(windowOf(CI, (l) => l === '  linux-host:', /^  \S/, 'the linux-host job'), 4, 'the linux-host job', 120);
 });
 
+test('ci policy: the actual native executable proves locale correctness with installed Swedish locale', () => {
+  const job = windowOf(CI, line => line === '  linux-host:', /^  \S/, 'the linux-host job');
+  const install = windowOf(job, line => line.includes('- name: Install native build + software-GPU + GTK4 dependencies'),
+    /^      - /, 'native dependency installation');
+  assert(install.some(line => /\blocales\b/.test(line)), 'install the locale definitions');
+  assert(install.some(line => line.trim() === 'sudo localedef -i sv_SE -f UTF-8 sv_SE.UTF-8'));
+  assert(install.some(line => line.trim() === 'test "$(LC_ALL=sv_SE.UTF-8 locale decimal_point)" = \',\''),
+    'assert the installed locale actually uses a comma instead of accepting fallback');
+  const proof = windowOf(job, line => line.includes('- name: Native Linux host proof'),
+    /^      - /, 'native executable locale proof');
+  assert(proof.some(line => line.includes('xvfb-run')));
+  assert(proof.some(line => line.trim() === 'cargo test --locked \\'));
+  for (const target of ['host_runtime_structural_guard', 'native_viewer']) {
+    assert(proof.some(line => line.trim() === `--test ${target} \\`), `execute ${target} in the targeted gate`);
+  }
+  assert(job.findIndex(line => line.includes('sudo localedef'))
+    < job.findIndex(line => line.includes('- name: Native Linux host proof')), 'generate locale before the proof');
+  assert(!job.some(line => /continue-on-error|^\s+if:|LC_ALL[=:]\s*['"]?C\b|LC_NUMERIC[=:]\s*['"]?C\b/.test(line)),
+    'the native gate must run without a job-wide C-locale workaround or conditional skip');
+});
+
 // The real-runtime integration files (including E1's only identity proof) skip
 // SILENTLY when no sibling lagrange-images resolves, so "all green" and "nothing
 // ran" look identical. CI checks the sibling out at the pinned revision, so the
