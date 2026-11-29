@@ -71,6 +71,31 @@ required. These are prospective exact-head requirements for this feature;
 historical accepted runs below did not prove catalog appearance. No new palette
 fixture, backend fallback, private IPC command or longer deadline is introduced.
 
+## Shared object navigation acceptance (top.2)
+
+The production native controls consume EnvironmentShell's transient history.
+The configured action child must click actual Back/Forward buttons through the
+existing actor queue, display root -> target -> Back(root) -> Forward(target),
+and compare field values and locations with independently read snapshot data.
+Activating an ordinary Project member after Back must make Forward unavailable.
+The catalog -> Theme -> token tour remains ordinary graph navigation.
+
+Immediately before actual operator revocation, the viewer leaves a readable
+root/target pair and successful current target page. After the acknowledged
+revocation, Back and Forward must each replace that known content with fresh
+denial at the corresponding identity. A separate ordinary member activation
+still proves denial. These reads precede the explicit catalog Refresh and its
+same-state provider-withdrawal check. History does not imply a live revocation
+notification or retained authority.
+
+The unchanged parent still requires both complete public records/history
+snapshots to match, exact source provenance and re-admission, the mapped actual
+CLI, bounded evidence and clean owned closure. This is the current exact-head
+gate for navigation; the historical accepted runs below do not prove these new
+controls. No deadline, source pin, backend or cleanup policy changes for this
+journey. Scripted HTTP/GTK tests separately exercise changed data, denial/missing,
+queued directions, stale widgets, branch/Refresh behavior and held-read closure.
+
 ## Source admission and topology
 
 [`runtime-selection.js`](../../examples/native-cluster/runtime-selection.js)

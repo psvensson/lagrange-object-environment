@@ -46,7 +46,7 @@ const IDS = Object.freeze({
   observationInterfaceId: 'observation-interface', observationBindingId: 'observation-binding', observationBlockId: 'observation-block',
 });
 
-test('EnvironmentShell end-to-end: select ref -> inspector; external mutation -> authorized observation -> reread -> inspector updates; restricted authority', {skip: !available && 'lagrange-images sibling runtime not available'}, async () => {
+test('EnvironmentShell end-to-end: select, follow, and fresh-authorized Back/Forward with restricted authority', {skip: !available && 'lagrange-images sibling runtime not available'}, async () => {
   const runtime = await imagesApi.createRuntime({backend: {mode: 'mock'}});
   await runtime.images.createImage({id: IMAGE});
   await imagesApi.installSmalltalkKernel({images: runtime.images, imageId: IMAGE});
@@ -164,6 +164,26 @@ test('EnvironmentShell end-to-end: select ref -> inspector; external mutation ->
   assert.equal(attaches[attaches.length - 1].detail.presentationDescriptor.parameters.fields['probe-title'].value, 'B-EXTERNAL-EDIT');
 
   follow.stop();
+  // History retains B's identity, never its previous read grant or records.
+  // A current context authorized only for A must fail when Forward revisits B.
+  const back = await shell.goBack({authority: readAuthority(createdA.objectId), readBlockId: IDS.readBlockId});
+  assert.equal(back.parameters.fields['probe-title'].value, 'A');
+  await adapter.mutateObject({
+    imageId: IMAGE, objectId: createdB.objectId, value: {title: 'B-CHANGED-WHILE-AWAY'},
+    authority: runtime.authority.issue({principal: 'alice', grants: [
+      {operation: 'object/write', resource: imagesApi.objectResource(IMAGE, createdB.objectId)},
+    ]}),
+    blockId: IDS.mutationBlockId,
+  });
+  const refused = await shell.goForward({authority: readAuthority(createdA.objectId), readBlockId: IDS.readBlockId});
+  assert.equal(refused.kind, 'unauthorized-reference');
+  assert.equal(refused.subject.objectId, createdB.objectId);
+  assert.equal(shell._inspectorToken().token, null);
+  assert.equal(JSON.stringify(refused).includes('B-EXTERNAL-EDIT'), false, 'refusal cannot restore cached readable content');
+  assert.deepEqual(shell.navigationState(), {current: ref(createdB.objectId), canBack: true, canForward: false});
+  await shell.goBack({authority: readAuthority(createdA.objectId), readBlockId: IDS.readBlockId});
+  const current = await shell.goForward({authority: readAuthority(createdB.objectId), readBlockId: IDS.readBlockId});
+  assert.equal(current.parameters.fields['probe-title'].value, 'B-CHANGED-WHILE-AWAY', 'revisit is a fresh authorized read');
   await compositor.destroy();
 });
 

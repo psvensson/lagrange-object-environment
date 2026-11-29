@@ -84,4 +84,4 @@ function createSelectionModel() {
   return Object.freeze({select, selection, selectedSubject, isSelected, clear});
 }
 
-export {createSelectionModel};
+export {createSelectionModel, selectionKey};

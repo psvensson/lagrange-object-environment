@@ -6,7 +6,7 @@ use crate::image_read_transport::{read_credential, ImageReadTransport};
 use gtk4::prelude::*;
 use std::{cell::RefCell, io::Read, path::PathBuf, rc::Rc, time::Duration};
 
-pub const HELP: &str = "Usage: lagrange-host-linux view --endpoint ORIGIN --image ID --project ID --credential-file PATH [--ca-file PATH] [--member KEY]\n\nOpens a read-only Project and inspector. Select a member to read it; Refresh rereads current state. The credential file must be private (mode 600). Remote endpoints require verified HTTPS. Plain HTTP is limited to literal loopback. No cluster is provisioned by this executable.";
+pub const HELP: &str = "Usage: lagrange-host-linux view --endpoint ORIGIN --image ID --project ID --credential-file PATH [--ca-file PATH] [--member KEY]\n\nOpens a read-only Project and inspector. Select members and references to read objects; Back and Forward reread visited objects under current authorization. The location names the completed object. Refresh rereads the Theme, Project and selection. History is transient and limited to 64 ordinary object references; pinned historical references are unsupported. The credential file must be private (mode 600). Remote endpoints require verified HTTPS. Plain HTTP is limited to literal loopback. No cluster is provisioned by this executable.";
 struct Options {
     endpoint: String,
     locator: Locator,

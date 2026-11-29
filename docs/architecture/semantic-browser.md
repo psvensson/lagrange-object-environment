@@ -148,6 +148,8 @@ E2 established the important general case and is merged: a browser action may re
 
 A future personality must reuse that path. It must not add `SmalltalkClickRouter`, `LispNavigator`, `JavaScriptActivationService`, or equivalent parallel owners.
 
+The shared shell's [object navigation history](object-navigation.md) stores up to 64 ordinary ref visits and rereads each Back/Forward target under the current call's authority. Project member/ref activation participates; the Project container and consumer-owned semantic class/method targets do not. Delegated callbacks stay outside the inspector reread lane and gain no second history owner. Pinned refs are refused at this shared boundary until the historical-read contract tracked by `lagrange-object-environment-eqq` exists. The native toolbar transports only relative directions through the existing actor queue and displays the shell's completed location/availability; GTK owns no competing history policy.
+
 References and semantic targets confer no authority. Every target is freshly authorized at the lower public semantic read/invocation boundary.
 
 E4 applies that rule to an application's ordinary object graph. A Project member action

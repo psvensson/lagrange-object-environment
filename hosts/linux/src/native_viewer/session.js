@@ -43,7 +43,7 @@ export function createNativeViewer({rendererAdapter, nativeStyle, imageId, proje
   });
   const handles = () => ({project:compositor.surfaceHandleForView(browser.viewId),
     inspector:compositor.surfaceHandleForView(shell.inspectorViewId)});
-  const ready = () => ({kind:'ready', handles:handles()});
+  const ready = () => ({kind:'ready', handles:handles(), navigation:shell.navigationState()});
   function readFailure(error) {
     if (error instanceof RendererResourceLostError) throw error;
     return {kind:'read-failed'};
@@ -57,6 +57,13 @@ export function createNativeViewer({rendererAdapter, nativeStyle, imageId, proje
     if (closed) throw new Error('Viewer closed.');
     try {
       await performActivation(surfaceHandle, intent);
+      return ready();
+    } catch (error) { return readFailure(error); }
+  }
+  async function traverse(move) {
+    if (closed) throw new Error('Viewer closed.');
+    try {
+      await move();
       return ready();
     } catch (error) { return readFailure(error); }
   }
@@ -114,5 +121,6 @@ export function createNativeViewer({rendererAdapter, nativeStyle, imageId, proje
   }
   // Assembly is synchronous. The worker retains this composition before the
   // first asynchronous read so a recoverable initial failure can be retried.
-  return Object.freeze({handles, activate, refresh, close});
+  return Object.freeze({handles, activate, refresh, close,
+    goBack: () => traverse(shell.goBack), goForward: () => traverse(shell.goForward)});
 }

@@ -64,7 +64,9 @@ struct Data {
     deny: bool,
     deny_project: bool,
     deny_object: Option<String>,
+    missing_object: Option<String>,
     theme: BTreeMap<String, Value>,
+    objects: BTreeMap<String, Value>,
     empty: bool,
     reads: Vec<String>,
     hold: Option<Hold>,
@@ -86,7 +88,9 @@ impl Fixture {
             deny: false,
             deny_project: false,
             deny_object: None,
+            missing_object: None,
             theme: theme_records(),
+            objects: BTreeMap::new(),
             empty: false,
             reads: vec![],
             hold: None,
@@ -139,20 +143,25 @@ impl Fixture {
                 let state = state.lock().unwrap();
                 let denied = state.deny || object == "denied" ||
                     (state.deny_project && operation == "project") || state.deny_object.as_deref() == Some(object);
+                let missing = operation == "object" && state.missing_object.as_deref() == Some(object);
                 let result = if operation == "project" {
                     json!({"descriptor":{"projectId":"p","name":state.name,"members":if state.empty {vec![]} else {vec![json!({"key":"root","role":"application-root","target":{"kind":"ref","imageId":"i","objectId":"root"}}),json!({"key":"denied","role":"object","target":{"kind":"ref","imageId":"i","objectId":"denied"}})]}},"versionToken":"opaque-project"})
                 } else if let Some(record) = state.theme.get(object) {
+                    record.clone()
+                } else if let Some(record) = state.objects.get(object) {
                     record.clone()
                 } else {
                     json!({"slots":if object=="root" {json!({"title":{"kind":"text","value":"Root record"},"child":{"kind":"ref","imageId":"i","objectId":state.child}})} else {json!({"title":{"kind":"text","value":format!("Record {object}")}})},"indexed":[],"versionToken":"opaque-object"})
                 };
                 let body = if denied {
                     json!({"protocol":"environment-image-read/v1","ok":false,"error":"DENIED"})
+                } else if missing {
+                    json!({"protocol":"environment-image-read/v1","ok":false,"error":"NOT_FOUND"})
                 } else {
                     json!({"protocol":"environment-image-read/v1","ok":true,"result":result})
                 }
                 .to_string();
-                let status = if denied { 403 } else { 200 };
+                let status = if denied { 403 } else if missing { 404 } else { 200 };
                 let _=write!(stream,"HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
             }
         });
@@ -315,6 +324,233 @@ fn close(viewer: &mut Viewer) {
     viewer.window().destroy();
 }
 
+fn navigation_location(app: &Viewer, object: &str, back: bool, forward: bool) {
+    assert_eq!(app.location_text(), format!("Image: i · Object: {object}"));
+    assert_eq!(app.back_button().is_sensitive(), back);
+    assert_eq!(app.forward_button().is_sensitive(), forward);
+}
+fn settle_navigation(app: &mut Viewer) {
+    drive(app, |v| v.ready() && v.pending_commands() == 0);
+}
+fn navigation_controls(rt: &tokio::runtime::Runtime) {
+    let fixture = Fixture::new();
+    let mut app = viewer(rt, &fixture, locator());
+    app.window().present();
+    drive(&mut app, |v| v.ready() && v.window().is_mapped());
+    let mut expected = theme_reads();
+    expected.push("project".into());
+    assert_eq!(fixture.reads(), expected, "navigation adds no startup read");
+    assert_eq!(app.location_text(), "No object selected.");
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
+
+    buttons(&app.project_pane())[0].emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Root record"));
+    navigation_location(&app, "root", false, false);
+    buttons(&app.inspector_pane())[0].emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Record b"));
+    navigation_location(&app, "b", true, false);
+    expected.extend(["root".into(), "b".into()]);
+
+    // Back must read conflicting data that has never appeared in this viewer.
+    fixture.data.lock().unwrap().objects.insert("root".into(), json!({
+        "slots":{"title":{"kind":"text","value":"Fresh root from service"},
+            "child":{"kind":"ref","imageId":"i","objectId":"c"}},
+        "indexed":[],"versionToken":"fresh-root"}));
+    app.back_button().emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Fresh root from service"));
+    assert!(!text(&app.inspector_pane()).contains("Root record"));
+    assert_eq!(buttons(&app.inspector_pane())[0].label().as_deref(), Some("c"));
+    navigation_location(&app, "root", false, true);
+    app.forward_button().emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Record b"));
+    navigation_location(&app, "b", true, false);
+    app.back_button().emit_clicked();
+    settle_navigation(&mut app);
+    expected.extend(["root".into(), "b".into(), "root".into()]);
+    assert_eq!(fixture.reads(), expected, "each direction reads only its fresh object");
+
+    // Refresh and an adjacent duplicate preserve the forward branch. A new
+    // reference then replaces that branch; a direction at the edge does no I/O.
+    app.enqueue_refresh();
+    settle_navigation(&mut app);
+    navigation_location(&app, "root", false, true);
+    expected.extend(theme_reads());
+    expected.extend(["project".into(), "root".into()]);
+    buttons(&app.project_pane())[0].emit_clicked();
+    settle_navigation(&mut app);
+    navigation_location(&app, "root", false, true);
+    expected.push("root".into());
+    buttons(&app.inspector_pane())[0].emit_clicked();
+    settle_navigation(&mut app);
+    navigation_location(&app, "c", true, false);
+    expected.push("c".into());
+    app.forward_button().emit_clicked();
+    settle_navigation(&mut app);
+    assert_eq!(fixture.reads(), expected);
+
+    // Denied and missing revisits replace known readable content and occupy
+    // the attempted visit, rather than skipping it or serving cached fields.
+    fixture.data.lock().unwrap().deny_object = Some("root".into());
+    app.back_button().emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Not authorized"));
+    assert!(!text(&app.inspector_pane()).contains("Fresh root from service"));
+    navigation_location(&app, "root", false, true);
+    app.forward_button().emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Record c"));
+    {
+        let mut data = fixture.data.lock().unwrap();
+        data.deny_object = None;
+        data.missing_object = Some("root".into());
+    }
+    app.back_button().emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Unavailable"));
+    assert!(!text(&app.inspector_pane()).contains("Fresh root from service"));
+    navigation_location(&app, "root", false, true);
+    {
+        let mut data = fixture.data.lock().unwrap();
+        data.missing_object = None;
+        data.objects.insert("c".into(), json!({"slots":{
+            "title":{"kind":"text","value":"Record c"},
+            "child":{"kind":"ref","imageId":"i","objectId":"old-queued-target"}},
+            "indexed":[],"versionToken":"c-with-child"}));
+    }
+    app.forward_button().emit_clicked();
+    settle_navigation(&mut app);
+    expected.extend(["root".into(), "c".into(), "root".into(), "c".into()]);
+    assert_eq!(fixture.reads(), expected);
+
+    // One held actual Back read keeps subsequent directions and ordinary
+    // activation in the same FIFO. The old inspector key changes meaning on
+    // Back and must be discarded at its existing realization-epoch boundary.
+    let old_button = buttons(&app.inspector_pane())[0].clone();
+    let (entered, release) = fixture.hold("root");
+    app.back_button().emit_clicked();
+    drive(&mut app, |_| entered.try_recv().is_ok());
+    assert_eq!(app.location_text(), "Image: i · Object: c");
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
+    assert!(app.status_text().contains("Reading"));
+    old_button.emit_clicked();
+    // Programmatic signals exercise the bounded input callback while the
+    // visible buttons are disabled. No target is captured in a direction.
+    app.forward_button().emit_clicked();
+    app.back_button().emit_clicked();
+    buttons(&app.project_pane())[1].emit_clicked();
+    assert_eq!(app.pending_commands(), 4);
+    app.tick();
+    assert!(app.busy());
+    assert_eq!(app.pending_commands(), 4);
+    expected.push("root".into());
+    assert_eq!(fixture.reads(), expected);
+    release.send(()).unwrap();
+    settle_navigation(&mut app);
+    expected.extend(["c".into(), "root".into(), "denied".into()]);
+    assert_eq!(fixture.reads(), expected, "relative FIFO order, with no stale-key read or prefetch");
+    assert_eq!(app.discarded_intents(), 1);
+    assert!(text(&app.inspector_pane()).contains("Not authorized"));
+    navigation_location(&app, "denied", true, false);
+    old_button.emit_clicked();
+    assert_eq!(app.pending_commands(), 0, "detached realization cannot enqueue");
+
+    // A pin reaches the production semantic activation route, but cannot
+    // degrade to a current read or silently reread the previous selection.
+    fixture.data.lock().unwrap().objects.insert("root".into(), json!({
+        "slots":{"title":{"kind":"text","value":"Pin holder"},
+            "child":{"kind":"pinned-ref","imageId":"i","objectId":"historical", "revision":"42"}},
+        "indexed":[],"versionToken":"root-with-pin"}));
+    buttons(&app.project_pane())[0].emit_clicked();
+    settle_navigation(&mut app);
+    assert!(text(&app.inspector_pane()).contains("Pin holder"));
+    expected.push("root".into());
+    let handles = app.surface_handles().unwrap();
+    buttons(&app.inspector_pane())[0].emit_clicked();
+    drive(&mut app, |v| !v.busy() && v.pending_commands() == 0);
+    assert!(!app.ready());
+    assert!(app.status_text().contains("Read failed"));
+    assert_eq!(fixture.reads(), expected, "unsupported pin performs zero object reads");
+    assert_eq!(app.surface_handles().unwrap(), handles);
+    assert!(app.location_text().is_empty());
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
+    fixture.data.lock().unwrap().objects.remove("root");
+    app.enqueue_refresh();
+    settle_navigation(&mut app);
+    assert_eq!(app.surface_handles().unwrap(), handles);
+    assert!(text(&app.inspector_pane()).contains("Root record"));
+    assert_eq!(app.location_text(), "Image: i · Object: root");
+    expected.extend(theme_reads());
+    expected.extend(["project".into(), "root".into()]);
+    buttons(&app.inspector_pane())[0].emit_clicked();
+    settle_navigation(&mut app);
+    expected.push("b".into());
+    assert_eq!(fixture.reads(), expected);
+
+    // Two real button signals before the next pump are two relative steps,
+    // not two copies of the destination visible when the first was queued.
+    app.back_button().emit_clicked();
+    app.back_button().emit_clicked();
+    assert_eq!(app.pending_commands(), 2);
+    settle_navigation(&mut app);
+    navigation_location(&app, "denied", true, true);
+    assert!(text(&app.inspector_pane()).contains("Not authorized"));
+    app.forward_button().emit_clicked();
+    app.forward_button().emit_clicked();
+    assert_eq!(app.pending_commands(), 2);
+    settle_navigation(&mut app);
+    navigation_location(&app, "b", true, false);
+    expected.extend(["root".into(), "denied".into(), "root".into(), "b".into()]);
+    assert_eq!(fixture.reads(), expected);
+
+    // Directions share the fixed 32 waiting slots with semantic activation.
+    // Close fences all queued input, scalar style and actual network work
+    // independently of the held Back response.
+    let (entered, release) = fixture.hold("root");
+    app.back_button().emit_clicked();
+    drive(&mut app, |_| entered.try_recv().is_ok());
+    let project_button = buttons(&app.project_pane())[0].clone();
+    for index in 0..40 {
+        match index % 3 {
+            0 => app.back_button().emit_clicked(),
+            1 => app.forward_button().emit_clicked(),
+            _ => project_button.emit_clicked(),
+        }
+    }
+    assert_eq!(app.pending_commands(), 32);
+    assert_eq!(app.dropped_commands(), 8);
+    expected.push("root".into());
+    assert_eq!(fixture.reads(), expected);
+    let held_style = app.style_control().set_resolved_tokens_json(true, "null".into());
+    app.request_close();
+    assert_eq!(rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), held_style).await })
+        .expect("close fences style while Back is held"), Err(NativeStylePortError::Closed));
+    app.back_button().emit_clicked();
+    app.forward_button().emit_clicked();
+    project_button.emit_clicked();
+    app.enqueue_refresh();
+    assert_eq!(app.pending_commands(), 0);
+    assert!(app.location_text().is_empty());
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
+    drive(&mut app, |v| v.stopped().is_some());
+    release.send(()).unwrap();
+    app.join_stopped().unwrap();
+    app.tick();
+    assert!(!app.ready());
+    assert!(app.location_text().is_empty());
+    assert!(app.project_pane().first_child().is_none());
+    assert!(app.inspector_pane().first_child().is_none());
+    assert_eq!(fixture.reads(), expected, "close cannot dispatch queued reads or resurrect history");
+    app.window().destroy();
+}
+
 #[test]
 fn real_gtk_viewer_and_existing_binary() {
     gtk4::init().unwrap();
@@ -425,6 +661,9 @@ fn real_gtk_viewer_and_existing_binary() {
     });
     assert!(!app.ready());
     assert_eq!(app.surface_handles().unwrap(), before);
+    assert!(app.location_text().is_empty());
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
     assert_eq!(tool(&app.project_pane()), retained, "failed Theme refresh neither destroys nor replaces the panes");
     assert_eq!(rgb(&retained), plain_rgb);
     assert_ne!(rgb(&retained), themed_disabled);
@@ -581,6 +820,7 @@ fn real_gtk_viewer_and_existing_binary() {
     drive(&mut offline, |v| !v.busy() && v.window().is_mapped());
     assert!(offline.status_text().contains("Theme cannot be read"));
     close(&mut offline);
+    navigation_controls(&rt);
     binary(&fixture);
 }
 fn binary(fixture: &Fixture) {
