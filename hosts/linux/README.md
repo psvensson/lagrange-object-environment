@@ -56,17 +56,23 @@ once. Evidence distinguishes the one physical host from the three modeled
 identities. Configured replication count three does not establish an achieved
 voter target or physical three-host resilience.
 
-This exact source selection awaits live acceptance. The upstream warm-workload
-result does not establish this startup or native journey. Bounded public
-readiness details from the first and latest completed probes accompany the
-unchanged serving gate. Its automatic
-PR/main gate requires the actual mapped CLI window, GTK navigation,
+This source configuration passed
+[live acceptance at PR #116 head `64c8d17`](../../docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
+in 142.772 seconds, including real Images installation, actual CLI mapping at
+131.189 seconds, native navigation/denial/revocation, independent unchanged
+history and clean closure. These times use the source-run clock and exclude
+dependency installation and compilation. Ordinary checks passed on that head
+after one Node-job retry. Subsequent heads must pass their own required
+exact-head checks before merge. Bounded public readiness details from the first and latest completed
+probes accompany the unchanged serving gate. Its automatic PR/main gate requires
+the actual mapped CLI window, GTK navigation,
 denial, revocation, independent unchanged history and complete cleanup within
-prospective bounds of 600 seconds through mapped CLI startup and 900 seconds
+fixed bounds of 600 seconds through mapped CLI startup and 900 seconds
 overall. Semantic work is cancelled by 885 seconds, reserving 15 seconds for
 cleanup. Earlier shared-host/count-one source trials remain failed historical
 results under their original 160-second startup and 500-second overall bounds.
-The viewer's controlled-service proofs do not establish the new live result.
+The accepted fresh journey does not establish a performance benchmark, retained
+restart or physical host-failure tolerance.
 
 The separately invoked manual published-package proof retains locked
 `lagrange-server@0.4.0` and Images `caf72f2`; its build-provenance defect still

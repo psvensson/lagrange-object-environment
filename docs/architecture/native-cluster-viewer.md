@@ -42,8 +42,13 @@ waiting for JavaScript. GTK keeps pumping teardown operations while the actor
 applies its existing five-second whole-drain policy. The CLI retains an independent
 eight-second process ceiling even after GUI/actor cleanup, because OS DNS can
 outlive HTTP cancellation and block executor destruction. Incomplete shutdown
-exits 1 with a fixed message. This does not resolve the actor's separate `5ms`
-continuously-ready-Promise limitation.
+exits 1 with a fixed message. The
+[actor's ready-job drain](../../hosts/linux/src/js_env/actor.rs) also observes
+that whole-drain deadline between bounded batches (Bead `c4g`). A continuously
+replenished Promise-job chain is abandoned at the deadline with
+`AbandonedReadyJobs`, or `AbandonedInFlightAndReadyJobs` when both kinds of work
+remain. Non-returning synchronous JavaScript still cannot be preempted by this
+pump; that separate limitation remains Bead `fls`.
 
 `native_read_transport.rs` tests transport mechanics; `native_viewer.rs` drives
 real GTK controls and launches the actual existing binary against scripted HTTP.
@@ -58,7 +63,12 @@ original published-package obligation under `8dh` and `llh`.
 The original package proof retains its pinned package and historical Images
 identity in the explicitly invoked manual workflow. That package remains blocked
 before image creation; source success cannot discharge its acceptance. The
-source implementation still awaits exact-head live evidence. See
-[the acceptance record](native-cluster-acceptance.md) for both identity pairs,
-ownership, bounds and current proof status. No mock or fixture result counts as
-either live journey.
+source local research journey passed at PR #116 head `64c8d17` with canonical
+seed readiness, real Images installation, the mapped CLI, native navigation,
+denial and revocation, independent unchanged records/history, source
+re-admission and clean closure. Ordinary checks passed at that head after one
+Node-job retry. Subsequent heads must pass their own required exact-head gates
+before merge.
+See [the accepted source record](native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
+for exact identities, timings, evidence and proof limits. No mock or fixture
+result counts as either live journey.

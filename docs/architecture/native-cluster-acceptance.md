@@ -1,17 +1,24 @@
 # Native cluster acceptance
 
-**Current status:** the source-development local research trial selects
+**Current status:** the source-development local research journey passed on
+2026-11-29 at [OE PR #116](https://github.com/psvensson/lagrange-object-environment/pull/116)
+head `64c8d17c657341523cd626c73b865588de2c956e` in 142.772 seconds.
+[Source run 46258000164](https://github.com/psvensson/lagrange-object-environment/actions/runs/46258000164)
+accepted real image installation, actual CLI mapping, native navigation,
+authorization/denial/revocation, independent unchanged history and clean closure.
+The run used
 [the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
-`22b502ad`, selected on 2026-11-29, with three modeled host identities on one
-physical machine, and awaits exact-head live acceptance. The selection is fixed
-to the source measured in the upstream warm GCP comparison. The earlier PR #115
-trial of this same source used a shared host identity, declared count one and
-the original 160-second startup bound; its failed result is preserved below.
-No successful source cluster navigation, authorization or unchanged-history
-result is claimed yet. The historical
-published-package lane remains blocked before image creation; Bead `llh`
-remains open. Controlled-service and mechanical process proofs do not substitute
-for either live result.
+`22b502ad`, selected on 2026-11-29, with Images `dc4266c` and three modeled host
+identities on one physical machine. Ordinary checks passed at that experimental
+head after one Node-job retry. Subsequent heads must pass their own required
+exact-head checks before merge. Exact identities, separate clocks and evidence are
+recorded in the accepted-run section below.
+
+The earlier PR #115 trial of this same source used a shared host identity,
+declared count one and the original 160-second startup bound; its failed result
+is preserved below. The historical published-package lane remains blocked
+before image creation; Bead `llh` remains open. Controlled-service and mechanical
+process proofs retain their narrower scope.
 
 ## Two explicit acceptance contracts
 
@@ -172,7 +179,7 @@ no Node process and owns no runtime/bootstrap or grant policy.
 | Demo process closure | Existing 12-second guardian allowance and 15-second parent ceiling |
 | Source CI proof step / whole job | 18 minutes / 30 minutes |
 
-These prospective source bounds were chosen before the new local research
+These source bounds were chosen before the first accepted local research
 trial, following the applicability correction. They provide a fixed allowance
 for formation, image installation and actual CLI startup on a shared runner;
 they are not an upstream readiness measurement or a promise of success. The
@@ -241,11 +248,11 @@ observation records fail export while preserving the original startup failure.
 These diagnostics never determine admission, alter probe scheduling, or extend
 the original startup deadline.
 
-Completion requires the exact-head automatic source job, ordinary required
-Node/browser/native checks and independent actual-diff review. Passing
-mechanical tests or reaching a native fixture window does not establish a
-working source cluster. No successful source acceptance receipt has been
-recorded for this implementation yet.
+The first accepted source experiment is recorded below with its ordinary
+verification results. Each subsequent reconciliation or integration head
+requires its own automatic source job, ordinary required
+Node/browser/native checks and independent actual-diff review. Mechanical tests
+and a mapped fixture window retain their narrower proof scope.
 
 ### First source attempt: 2026-11-23
 
@@ -379,6 +386,87 @@ preserves that failed source result. The new local research experiment keeps
 the same runtime and Images pins but changes the declared topology and fixes
 new prospective bounds. It has its own acceptance obligation; it cannot turn
 this historical failure into a pass or establish physical three-host resilience.
+
+### First accepted local research journey: 2026-11-29
+
+[OE PR #116](https://github.com/psvensson/lagrange-object-environment/pull/116)
+head `64c8d17c657341523cd626c73b865588de2c956e` passed
+[source run 46258000164, job 141330955421, attempt 1](https://github.com/psvensson/lagrange-object-environment/actions/runs/46258000164/job/141330955421).
+The workflow tested merge `702161d68c4369f846695c7ac8c748b4098d3a06`, with parents
+`0017c7c1c2bbb0c759301f60bc74689bfd85a0bb` and
+`64c8d17c657341523cd626c73b865588de2c956e`; its tree
+`ea9e3a8a5109bb4c50c737ff5767c787f9cfa22e` matched the reviewed consumer tree.
+Runtime and Images identities remained `22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`
+and `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`. The manifest reports the
+`local-research` profile, one physical host, three distinct modeled host IDs,
+declared count three, and the fixed 600/900-second bounds with a 15-second
+cleanup reserve.
+
+The bounded startup observations use the **cohort clock**, which starts after
+session admission and allocation:
+
+| Retained observation | Round | Cohort elapsed time |
+| --- | --- | --- |
+| First canonical seed readiness: `ready: false` | 1 | 23969 ms |
+| Latest membership: all three expected nodes active, `complete: true` | 82 | 57429 ms |
+| Latest canonical seed readiness: `ready: true` | 82 | 57494 ms |
+
+The first readiness details reported `PRIORITY_CONTROL_PLANE_RECOVERY_PENDING`
+and `priority_partitions_not_spread`; the final result had an empty `reasons`
+array. Only the canonical boolean admitted installation. These first/latest
+records do not describe every poll or establish uninterrupted progress.
+
+The following phases use the **source-run clock**, starting before admission
+and allocation. Dependency installation and native compilation occurred before
+that clock began:
+
+| Phase | Source-run elapsed time |
+| --- | --- |
+| Begin real Images installation | 58199 ms |
+| Open native acceptance stage, before baseline snapshot | 127476 ms |
+| Actual CLI mapped | 131189 ms |
+| Begin authority revocation / report native revocation | 134621 / 134694 ms |
+| Independent after-snapshot and full-history equality verified | 136203 ms |
+| Begin owned process closure | 136204 ms |
+| Begin source identity re-admission | 142112 ms |
+| Final `native-source-accepted` event | 142772 ms |
+
+The run completed the independent baseline, unauthenticated 401 refusal, real
+mapped CLI, production GTK Project/member/reference navigation and denial,
+actual authority revocation and native refusal, second independent Images
+snapshot, source re-admission and credential deletion. The native action child
+reported `NATIVE_CLUSTER_ACTIONS_PASSED`. Every owned closure completed without
+forced cleanup; source failure and export-failure arrays are empty.
+
+[Artifact `15309017884`](https://github.com/psvensson/lagrange-object-environment/actions/runs/46258000164/artifacts/15309017884)
+is a 5817-byte ZIP with SHA-256
+`07ae6548fdb3755f6bd5dce7fec151023031891ec31d9d51eac475b179f50cbd`.
+Its exact five entries are `manifest.json`, `diagnostics.json`, `receipts.json`,
+`snapshot-1.json` and `snapshot-2.json`. Diagnostics are empty. The accepted
+manifest has SHA-256
+`2a97ed185ee7d7acfa134753af167e194873aaf59deee0ba728cbaf652901d47`.
+Its `durationMs: 142766` was captured before asynchronous export; the final
+acceptance event records 142772 ms after export and final publication.
+
+The independently produced sequence-1 and sequence-2 snapshots are each
+11359 bytes and are byte-identical, with SHA-256
+`57722cf83ce70217141ac26624e29326e7dd3e4a70ad223b5ce59aff05c48f7a`.
+Their complete generated records/history and real-backend provenance match.
+
+[Ordinary CI 46258000180, attempt 2](https://github.com/psvensson/lagrange-object-environment/actions/runs/46258000180/attempts/2)
+passed 712 Node tests and 18 browser tests at the same experimental head; the
+full configured native suite also passed. The first ordinary attempt had
+711/712 Node tests pass and failed the unchanged guardian-loss fixture's
+`ENOTEMPTY` cleanup, tracked separately in Bead `78g`. The failed Node job was
+retried; the original successful native execution was retained.
+
+This run mapped the actual CLI at 131.189 seconds even on the earlier-starting
+source-run clock, within the historical 160-second startup limit. The fixed
+600/900-second source contract remains unchanged. This is one successful fresh
+local research journey, not a performance benchmark, retained-restart result or
+physical three-host resilience proof. Earlier failed trials retain their
+original meaning. Subsequent reconciliation and integration heads require
+their own exact-head verification before merge.
 
 ## Preserved published-package method
 

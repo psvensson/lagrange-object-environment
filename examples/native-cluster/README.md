@@ -1,12 +1,19 @@
 # Isolated native viewer deployment
 
-**Current status:** the source-development local research trial selects
+**Current status:** the source-development local research journey passed at
+[OE PR #116](https://github.com/psvensson/lagrange-object-environment/pull/116)
+head `64c8d17` in 142.772 seconds. It selects
 [the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
-`22b502ad`, selected on 2026-11-29, and awaits exact-head live acceptance with
-three modeled host identities on one physical machine. Its
+`22b502ad`, selected on 2026-11-29, with three modeled host identities on one
+physical machine and Images `dc4266c`. The
+[accepted source record](../../docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
+includes canonical seed readiness, real image installation, the mapped CLI,
+native navigation/denial/revocation, independent unchanged history and clean
+closure. Ordinary checks passed on that head after one Node-job retry. Later
+heads must pass their own required exact-head checks before merge. The
 [retained warm GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
-identifies the measured source; it does not establish this local startup or
-native journey. No successful source cluster run is claimed yet. The previous
+identifies the measured source; the separate OE source run supplies the local
+startup and native evidence. The previous
 PR #240 trial and this candidate's shared-host/count-one trial remain failed
 historical results in
 [OE PR #114](https://github.com/psvensson/lagrange-object-environment/pull/114) and
@@ -153,13 +160,19 @@ cancelled by 885 seconds to retain 15 seconds for cleanup. Its 600-second startu
 budget covers worker startup, membership and seed readiness, image installation,
 the baseline snapshot, unauthenticated refusal and actual mapped CLI. Each
 operation retains its existing shorter cap and the overall remaining budget.
-These are prospective limits for this local research experiment, fixed before
-the run; the harness never extends them in response to a slow or failed stage.
+These limits were fixed before the first accepted local research run; the
+harness never extends them in response to a slow or failed stage.
 The CI proof step has an 18-minute outer ceiling. A later source recheck,
 child-closure failure or credential-cleanup failure prevents the acceptance
 event. Mechanical tests and a mapped fixture window do not establish this live
 result. Earlier shared-host source trials and the separate historical package
 method retain their original 160-second startup and 500-second overall bounds.
+
+The accepted run mapped the actual CLI at 131.189 seconds on the source-run
+clock and completed at 142.772 seconds. Those are observations of one fresh
+journey; the fixed 600/900-second contract remains in force, and the result does
+not establish a performance benchmark, retained restart or physical host-failure
+tolerance.
 
 ## Process and evidence lifetime
 

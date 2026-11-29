@@ -34,9 +34,14 @@ host, assigns three distinct modeled host identities and declares a host count
 of three on the seed, following the
 [documented upstream research recipe](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/test/distributed/harness/real-product-deployer-lagrange.js).
 Provenance reports physical and modeled topology separately; this configuration
-does not establish physical three-host resilience. Exact-head live acceptance
-remains pending under prospective bounds of 600 seconds through the actual
-mapped CLI and 900 seconds overall, with semantic cancellation at 885 seconds.
+does not establish physical three-host resilience. The
+[first accepted source journey](docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
+passed at PR #116 head `64c8d17` in 142.772 seconds, including the actual mapped
+CLI, native navigation/denial/revocation, unchanged history and clean closure.
+The fixed bounds remain 600 seconds through mapped CLI startup and 900 seconds
+overall, with semantic cancellation at 885 seconds. Ordinary checks passed on
+that head after one Node-job retry. Later heads must pass their own required
+exact-head checks before merge.
 The launcher retains the canonical seed `/readyz` gate and bounded first/latest
 public readiness observations. Earlier failed trials, including this candidate's
 shared-host/count-one trial in PR #115, retain their original topology and
@@ -133,11 +138,13 @@ npm test
 
 The [authorized read-service host](hosts/image-read-service/README.md) provides
 authenticated Project and object reads through an operator-supplied deployment.
-The service contract is tested. The native source journey now has an explicit
-automatic development gate, with exact-head live acceptance still pending;
-published-package acceptance remains a separate manual proof and an open
-dependency. See [the native acceptance record](docs/architecture/native-cluster-acceptance.md)
-for the two identity pairs, bounded proof and preserved first failure.
+The service contract is tested. The native source journey has passed its
+automatic development gate at the recorded experimental head; later heads
+require their own exact-head verification. Published-package acceptance
+remains a separate manual proof and an open dependency. See
+[the native acceptance record](docs/architecture/native-cluster-acceptance.md)
+for both identity pairs, the accepted local research journey and earlier failed
+trials.
 
 1. [Architecture](docs/architecture.md)
 2. [Core concepts](docs/concepts.md)
