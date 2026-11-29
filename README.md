@@ -16,6 +16,40 @@ image objects -> presentations -> commands -> authorized image operations
 
 A rendered thing retains the identity of the object it presents. The same object may have many presentations: a list row, source fragment, inspector, graph node, topology view or domain-specific editor. Operations are commands on semantic objects rather than arbitrary widget callbacks.
 
+## Native viewer
+
+The Linux executable can open a Project and inspect its members through the
+[authorized read service](docs/decisions/0017-authorized-read-service.md). It uses
+the ordinary Environment core and native GTK controls, with explicit refresh and
+no desktop Node process. See [build and launch instructions](hosts/linux/README.md)
+and the [current scope](docs/architecture/native-cluster-viewer.md). Service
+bootstrap, authentication and actual cluster acceptance are separate from the
+native transport/window proofs.
+
+The [local source-development launcher](examples/native-cluster/README.md)
+explicitly selects the [measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
+`22b502ad` (manifest version `0.4.2`, selected on 2026-11-29) with Images
+`dc4266c`. Its local research configuration runs three processes on one physical
+host, assigns three distinct modeled host identities and declares a host count
+of three on the seed, following the
+[documented upstream research recipe](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/test/distributed/harness/real-product-deployer-lagrange.js).
+Provenance reports physical and modeled topology separately; this configuration
+does not establish physical three-host resilience. The
+[first accepted source journey](docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
+passed at PR #116 head `64c8d17` in 142.772 seconds, including the actual mapped
+CLI, native navigation/denial/revocation, unchanged history and clean closure.
+The fixed bounds remain 600 seconds through mapped CLI startup and 900 seconds
+overall, with semantic cancellation at 885 seconds. Ordinary checks passed on
+that head after one Node-job retry. Later heads must pass their own required
+exact-head checks before merge.
+The launcher retains the canonical seed `/readyz` gate and bounded first/latest
+public readiness observations. Earlier failed trials, including this candidate's
+shared-host/count-one trial in PR #115, retain their original topology and
+160-second startup bound. The automatic PR/main
+source gate and the separately invoked published-package
+proof have distinct identities. The historical `lagrange-server@0.4.0` startup
+failure remains open in `llh`; see [the acceptance contract](docs/architecture/native-cluster-acceptance.md).
+
 ## System boundary
 
 ```text
@@ -104,8 +138,13 @@ npm test
 
 The [authorized read-service host](hosts/image-read-service/README.md) provides
 authenticated Project and object reads through an operator-supplied deployment.
-The service contract is tested; native executable and real-cluster acceptance are
-tracked separately in Bead 8dh.
+The service contract is tested. The native source journey has passed its
+automatic development gate at the recorded experimental head; later heads
+require their own exact-head verification. Published-package acceptance
+remains a separate manual proof and an open dependency. See
+[the native acceptance record](docs/architecture/native-cluster-acceptance.md)
+for both identity pairs, the accepted local research journey and earlier failed
+trials.
 
 1. [Architecture](docs/architecture.md)
 2. [Core concepts](docs/concepts.md)
