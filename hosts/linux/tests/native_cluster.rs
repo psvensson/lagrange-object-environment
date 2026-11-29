@@ -48,6 +48,22 @@ fn rgb(widget: &gtk4::Widget) -> (u8, u8, u8) {
     let byte = |value: f32| (value * 255.0).round() as u8;
     (byte(color.red()), byte(color.green()), byte(color.blue()))
 }
+fn neutral_disabled_rgb(reference: &gtk4::Widget) -> (u8, u8, u8) {
+    assert!(reference.root().is_some(), "the comparison tool must be rooted");
+    assert!(!reference.is_sensitive(), "compare equivalent effective disabled states");
+    let parent = reference.parent().unwrap().downcast::<gtk4::Box>().unwrap();
+    let plain = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    plain.set_widget_name("lagrange-tool");
+    plain.set_sensitive(false);
+    // Share the actual rooted ancestry, but not the realized tool's private CSS.
+    parent.append(&plain);
+    assert!(plain.root().is_some());
+    assert_eq!(plain.is_sensitive(), reference.is_sensitive());
+    let color = rgb(plain.upcast_ref());
+    parent.remove(&plain);
+    assert!(plain.parent().is_none());
+    color
+}
 fn stored_rgb(text: &str) -> (u8, u8, u8) {
     assert_eq!(text.len(), 7);
     assert!(text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
@@ -205,14 +221,12 @@ fn real_cluster_native_navigation() {
         v.ready() && text(&v.inspector_pane()).contains(root_title)
     });
     assert_eq!(rgb(&tool(&app.project_pane())), expected_rgb);
-    let plain = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    plain.set_widget_name("lagrange-tool");
-    plain.set_sensitive(false);
-    app.project_pane().set_sensitive(false);
-    let themed_disabled = rgb(&tool(&app.project_pane()));
-    assert_ne!(themed_disabled, rgb(plain.upcast_ref()), "themed and unthemed controls differ in the same disabled state");
-    app.project_pane().set_sensitive(true);
     let retained = tool(&app.project_pane());
+    app.project_pane().set_sensitive(false);
+    let plain_rgb = neutral_disabled_rgb(&retained);
+    let themed_disabled = rgb(&retained);
+    assert_ne!(themed_disabled, plain_rgb, "themed and unthemed controls differ in the same disabled state");
+    app.project_pane().set_sensitive(true);
     println!("NATIVE_CLUSTER_REVOKE");
     std::io::stdout().flush().unwrap();
     drive(&mut app, |_| Path::new(&control).exists());
@@ -230,7 +244,7 @@ fn real_cluster_native_navigation() {
     assert!(!app.project_pane().is_sensitive());
     assert!(app.status_text().contains("Theme cannot be read"));
     assert_eq!(tool(&app.project_pane()), retained);
-    assert_eq!(rgb(&retained), rgb(plain.upcast_ref()), "denied catalog Refresh acknowledges actual provider withdrawal");
+    assert_eq!(rgb(&retained), plain_rgb, "denied catalog Refresh acknowledges actual provider withdrawal");
     assert_ne!(rgb(&retained), themed_disabled, "disabling a still-themed pane would fail");
     close(&mut app);
     println!("NATIVE_CLUSTER_ACTIONS_PASSED");

@@ -291,11 +291,22 @@ fn rgb(widget: &gtk4::Widget) -> (u8, u8, u8) {
     let byte = |value: f32| (value * 255.0).round() as u8;
     (byte(color.red()), byte(color.green()), byte(color.blue()))
 }
-fn neutral_disabled() -> gtk4::Box {
+fn neutral_disabled_rgb(reference: &gtk4::Widget) -> (u8, u8, u8) {
+    assert!(reference.root().is_some(), "the comparison tool must be rooted");
+    assert!(!reference.is_sensitive(), "compare equivalent effective disabled states");
+    let parent = reference.parent().unwrap().downcast::<gtk4::Box>().unwrap();
     let plain = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     plain.set_widget_name("lagrange-tool");
     plain.set_sensitive(false);
-    plain
+    // The pane's provider belongs only to the realized tool and descendants.
+    // This temporary sibling shares its actual GTK ancestry without that CSS.
+    parent.append(&plain);
+    assert!(plain.root().is_some());
+    assert_eq!(plain.is_sensitive(), reference.is_sensitive());
+    let color = rgb(plain.upcast_ref());
+    parent.remove(&plain);
+    assert!(plain.parent().is_none());
+    color
 }
 fn close(viewer: &mut Viewer) {
     viewer.request_close();
@@ -400,12 +411,12 @@ fn real_gtk_viewer_and_existing_binary() {
             .contains("not authorized")
             && v.ready()
     });
-    let plain = neutral_disabled();
-    app.project_pane().set_sensitive(false);
-    let themed_disabled = rgb(&tool(&app.project_pane()));
-    assert_ne!(themed_disabled, rgb(plain.upcast_ref()), "disabled styling alone cannot stand in for withdrawal");
-    app.project_pane().set_sensitive(true);
     let retained = tool(&app.project_pane());
+    app.project_pane().set_sensitive(false);
+    let plain_rgb = neutral_disabled_rgb(&retained);
+    let themed_disabled = rgb(&retained);
+    assert_ne!(themed_disabled, plain_rgb, "disabled styling alone cannot stand in for withdrawal");
+    app.project_pane().set_sensitive(true);
     let before_failure = fixture.reads().len();
     fixture.data.lock().unwrap().deny_object = Some(token_id("text.primary"));
     app.enqueue_refresh();
@@ -415,7 +426,7 @@ fn real_gtk_viewer_and_existing_binary() {
     assert!(!app.ready());
     assert_eq!(app.surface_handles().unwrap(), before);
     assert_eq!(tool(&app.project_pane()), retained, "failed Theme refresh neither destroys nor replaces the panes");
-    assert_eq!(rgb(&retained), rgb(plain.upcast_ref()));
+    assert_eq!(rgb(&retained), plain_rgb);
     assert_ne!(rgb(&retained), themed_disabled);
     let dependency_reads = theme_reads();
     let refused_at = dependency_reads.iter().position(|id| id == &token_id("text.primary")).unwrap();
@@ -427,7 +438,7 @@ fn real_gtk_viewer_and_existing_binary() {
     fixture.primary("malformed-color");
     app.enqueue_refresh();
     drive(&mut app, |v| !v.busy() && v.status_text().contains("Theme cannot be read"));
-    assert_eq!(rgb(&tool(&app.project_pane())), rgb(plain.upcast_ref()), "malformed readable data also withdraws");
+    assert_eq!(rgb(&tool(&app.project_pane())), plain_rgb, "malformed readable data also withdraws");
     assert_eq!(app.surface_handles().unwrap(), before);
     fixture.primary("#3c4d5e");
     app.enqueue_refresh();
