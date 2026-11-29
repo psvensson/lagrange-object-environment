@@ -18,6 +18,7 @@ test('help starts no runtime and creates no data even with nonexistent dependenc
   assert.match(result.stdout, /Usage: npm run demo:native/);
   assert.match(result.stdout, /startup defect still blocks/);
   assert.match(result.stdout, /--lagrange-checkout PATH --host-id NAME/);
+  assert.doesNotMatch(result.stdout, /Checking runtime prerequisites|Still waiting|Demo session (closed|failed)/);
   assert.deepEqual(await readdir(root), []);
 });
 
@@ -37,7 +38,18 @@ test('invalid or missing prerequisites fail before data or runtime acquisition',
   const root = await mkdtemp(join(tmpdir(), 'oe-demo-preconditions-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   for (const args of [[], ['--unknown'], ['--images-checkout', '/absent', '--native-binary', '/absent', '--data-parent', root]]) {
-    await assert.rejects(run(process.execPath, [CLI, ...args], {cwd: root, timeout: 3000}), (error) => error.code === 1);
+    await assert.rejects(run(process.execPath, [CLI, ...args], {cwd: root, timeout: 3000}), (error) => {
+      assert.equal(error.code, 1);
+      assert.equal(error.killed, false, 'reporter disposal permits prompt child exit');
+      if (args[0] === '--images-checkout') {
+        assert.match(error.stdout, /^\[\d+\.\ds\] Checking runtime prerequisites\n/);
+        assert.match(error.stdout, /\[\d+\.\ds\] Demo session failed\n$/);
+        assert.doesNotMatch(error.stdout, /Ready:|Demo session closed|Demo cancellation/);
+      } else {
+        assert.equal(error.stdout, '', 'argument rejection does not acquire a reporter');
+      }
+      return true;
+    });
     assert.deepEqual(await readdir(root), []);
   }
 });
