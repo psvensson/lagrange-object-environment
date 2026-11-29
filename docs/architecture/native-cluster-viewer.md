@@ -80,8 +80,9 @@ operation is sent to the non-GTK worker at a time. After that operation complete
 through rendering, the GTK owner checks the next intent's realization epoch;
 a queued old event cannot select a different target under a reused key on the
 same surface. Excess input is dropped without a worker backlog. The GLib callback
-processes at most 64 renderer operations and never recursively iterates the main
-context while borrowing the host. The worker and JavaScript owner never touch GTK.
+processes at most 64 native host requests (renderer operations or scalar style
+dispatches) and never recursively iterates the main context while borrowing the
+host. The worker and JavaScript owner never touch GTK.
 
 Refresh uses ProjectBrowser.refresh and the shell's current-selection reread.
 A failed Project read leaves a fixed failure status and disables the stale panes;
@@ -89,8 +90,16 @@ Refresh can reconnect. Object read refusals use existing unauthorized/unavailabl
 presentations. Writable capability lists are empty. No observation, writes,
 compiler or native E5/E6 acceptance is claimed.
 
-Shutdown stops input admission and closes the native network transport before
-waiting for JavaScript. GTK keeps pumping teardown operations while the actor
+The actor also has a separate `__viewerStyle` control supplied by
+[NativeStylePort](native-style-bridge.md). It can acknowledge already resolved
+scalar application/withdrawal on GTK without changing the six renderer methods.
+The current production session does not select/read a Theme or start following;
+catalog appearance and native Session adoption are separate slices.
+
+Shutdown stops input admission, retires native style admission and closes the
+native network transport before waiting for JavaScript. Queued style apply or
+withdrawal is cancelled even if the guest cannot progress. Recoverable read and
+Refresh failures retain the live style control. GTK keeps pumping teardown operations while the actor
 applies its existing five-second whole-drain policy. The CLI retains an independent
 eight-second process ceiling even after GUI/actor cleanup, because OS DNS can
 outlive HTTP cancellation and block executor destruction. Incomplete shutdown

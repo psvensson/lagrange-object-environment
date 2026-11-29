@@ -3,6 +3,7 @@
 use gtk4::prelude::*;
 use lagrange_host_linux::{
     image_read_transport::ImageReadTransport,
+    js_env::native_style_port::NativeStylePortError,
     native_viewer::window::{Locator, Viewer},
 };
 use serde_json::{json, Value};
@@ -255,6 +256,12 @@ fn real_gtk_viewer_and_existing_binary() {
     app.window().present();
     drive(&mut app, |v| v.ready() && v.window().is_mapped());
     assert!(text(&app.project_pane()).contains("Native Project"));
+    let styles = app.style_control();
+    let stock = include_str!("../../../test/fixtures/theme/stock-tokens.json");
+    let styled = styles.set_resolved_tokens_json(false, stock.into());
+    app.tick();
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), styled).await })
+        .expect("GTK style acknowledgment").unwrap();
     assert_eq!(fixture.reads(), ["project"]);
     assert!(
         buttons(&app.inspector_pane()).is_empty(),
@@ -323,6 +330,12 @@ fn real_gtk_viewer_and_existing_binary() {
         !v.busy() && v.status_text().contains("Read failed")
     });
     assert!(!app.ready());
+    // A recoverable read failure keeps this adapter's control usable. It is
+    // terminal window/worker closure, not a read refusal, that retires it.
+    let restyled = styles.set_resolved_tokens_json(false, stock.into());
+    app.tick();
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), restyled).await })
+        .expect("live style control after recoverable read failure").unwrap();
     fixture.data.lock().unwrap().deny = false;
     fixture.data.lock().unwrap().name = "Fresh Project".into();
     app.enqueue_refresh();
@@ -338,7 +351,13 @@ fn real_gtk_viewer_and_existing_binary() {
     }
     assert_eq!(app.pending_commands(), 32);
     assert_eq!(app.dropped_commands(), 68);
+    // Hold an actual scalar request behind the same guest/read drain. Window
+    // close must settle it WITHOUT pumping GTK or waiting for that guest read.
+    let held_style = styles.set_resolved_tokens_json(true, "null".into());
     app.request_close();
+    assert_eq!(rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(1), held_style).await
+    }).expect("window close fences styling independently of guest progress"), Err(NativeStylePortError::Closed));
     queued_button.emit_clicked();
     assert_eq!(
         app.pending_commands(),

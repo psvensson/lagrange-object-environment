@@ -3,6 +3,7 @@
 use crate::image_read_transport::{install_read_transport, ImageReadTransport};
 use crate::js_env::{
     actor::{JsEnvActor, ShutdownOutcome},
+    native_style_port::{install_native_style_control, NativeStyleControl},
     renderer_port::{install_renderer_adapter, RendererPortHost},
 };
 use crate::linux_adapter::{RealizedIntent, RendererAdapterOps};
@@ -139,18 +140,25 @@ impl Viewer {
         let (close, mut closing) = watch::channel(false);
         let (notify, events) = mpsc::channel();
         let network = transport.clone();
+        let styles = renderer_tx.style_control();
         let config = serde_json::to_string(&locator).map_err(|_| "Invalid viewer locator")?;
         let worker = thread::Builder::new().name("native-viewer-session".into()).spawn(move || {
             executor.block_on(async move {
                 let actor = match super::loader().and_then(JsEnvActor::spawn) {
                     Ok(actor) => actor,
-                    Err(_) => { let _ = notify.send(Event::Stopped(false)); return; }
+                    Err(_) => {
+                        drop(styles.retire());
+                        let _ = notify.send(Event::Stopped(false)); return;
+                    }
                 };
+                let installed_styles = styles.clone();
                 let installed = actor.with_context(move |ctx| {
                     install_renderer_adapter(ctx, renderer_tx, "__viewerRenderer")?;
+                    install_native_style_control(ctx, installed_styles, "__viewerStyle")?;
                     install_read_transport(ctx, network)
                 }).await;
                 if installed.is_err() {
+                    drop(styles.retire());
                     let _ = actor.shutdown().await;
                     let _ = notify.send(Event::Stopped(false)); return;
                 }
@@ -188,6 +196,7 @@ impl Viewer {
                 }
                 // Queue teardown before shutdown. GTK keeps pumping operations;
                 // the actor's whole-drain deadline is recorded immediately.
+                drop(styles.retire());
                 let teardown = sender.eval_async("(async () => { await globalThis.__nativeSession?.close(); return null; })()");
                 let (teardown, outcome) = tokio::join!(teardown, actor.shutdown_within(Duration::from_secs(5)));
                 let _ = notify.send(Event::Stopped(teardown.is_ok() && outcome == ShutdownOutcome::Clean));
@@ -249,6 +258,9 @@ impl Viewer {
             .as_ref()
             .map(|h| (h.project.clone(), h.inspector.clone()))
     }
+    /// The same host-only scalar control installed in this viewer's actor.
+    /// Theme selection and following are not part of this window's policy.
+    pub fn style_control(&self) -> NativeStyleControl { self.renderer.style_control() }
     pub fn enqueue_refresh(&mut self) {
         if self.closing {
             return;
@@ -269,6 +281,7 @@ impl Viewer {
             return;
         }
         self.closing = true;
+        self.renderer.retire_styles(); // independent of a held guest command
         self.ready = false;
         {
             let mut input = self.queue.borrow_mut();
@@ -328,6 +341,7 @@ impl Viewer {
                     }
                 }
                 Event::Stopped(clean) => {
+                    self.renderer.retire_styles();
                     self.stopped = Some(clean);
                     self.ready = false;
                     self.busy = false;
@@ -374,6 +388,7 @@ impl Viewer {
 }
 impl Drop for Viewer {
     fn drop(&mut self) {
+        self.renderer.retire_styles();
         {
             let mut input = self.queue.borrow_mut();
             input.closing = true;

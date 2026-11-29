@@ -38,8 +38,11 @@ the host closes them. The Session and adapter identities cannot be claimed by a
 second lifecycle, and a closed lifecycle cannot restart. See the
 [Session composition contract](architecture/session-theme-composition.md) for
 startup cancellation, reentrant close, error ordering and synchronous callback
-requirements. Native JS-to-GTK Session binding remains separately blocked; the
-browser composition does not prove that missing native bridge.
+requirements. The separate
+[NativeStylePort](architecture/native-style-bridge.md) now provides acknowledged
+JS-to-GTK scalar dispatch and retirement. Catalog application, remote following
+and native Session lifecycle adoption remain separate; the browser lifecycle's
+synchronous setter contract does not accept that native Promise.
 
 ## The only data and authority path
 
@@ -121,6 +124,13 @@ global `StyleContext::add_provider_for_display` is used. Styles for other
 adapter instances are untouched. The six-operation
 `RendererAdapterOps` trait remains unchanged.
 
+Across the native JavaScript-owner boundary, use the separate asynchronous
+`nativeStyle.setResolvedTokens(tokens|null)` control and await GTK completion.
+`nativeStyle.retire()` immediately fences admission, cancels queued apply or
+withdrawal, and waits only for an already claimed native call. It shares the
+renderer host's existing FIFO/pump and admits one style request at a time. It
+does not choose a Theme, observe Images or automatically withdraw on failure.
+
 ThemeResolver does **not** call either host API directly; the composition
 callback above is the explicit bridge. A failed Theme resolution can be
 reported to the user and withdrawn by that callback without inventing
@@ -132,8 +142,10 @@ A `stop()` during an in-flight uncancellable Images read ends the follow
 without initiating another render; a late read cannot publish a stale
 Theme. A render already started by a host callback must be bounded or
 cancellable by that host: the resolver cannot undo an arbitrary async
-renderer side effect. The provided browser and GTK style controls are
-synchronous after validation.
+renderer side effect. The browser setter and GTK-local setter are synchronous
+after validation. The cross-thread NativeStylePort provides explicit retirement
+for its asynchronous dispatch; a native composition must request that fence
+independently of any guest/Compositor drain.
 
 The observation lane filters events by the read authority. **A grant
 revocation itself need not emit an invalidation**; a revoked object may
@@ -151,7 +163,10 @@ retargeting, denial and cancellation. `test/theme-resolver.integration.test.js`
 executes a real Images observation binding to prove edits reach authorized
 Theme values. The production browser and GTK tests exercise live host
 style changes, style removal, malformed input atomicity, stable identity
-and unchanged action payloads.
+and unchanged action payloads. `hosts/linux/tests/native_style_port.rs` also
+executes the real authorized portable Images follow through the actor/GTK
+bridge, including causal denied-dependency withdrawal, and holds native requests
+across retirement. Its explicit mock storage is not a remote-cluster proof.
 
 Per-principal EnvironmentProfile selection, richer editing, native Session
 lifecycle binding, adoption by every production host, and measured distributed

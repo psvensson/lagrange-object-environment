@@ -76,6 +76,7 @@ pub mod actor;
 pub mod host_crypto;
 pub mod host_wasm;
 pub mod images_capability;
+pub mod native_style_port;
 pub mod renderer_port;
 
 /// The canonical module name for an Environment source file.
