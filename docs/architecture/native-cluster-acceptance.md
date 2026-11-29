@@ -1,7 +1,10 @@
 # Native cluster acceptance
 
-**Current status:** the source-development trial selects main snapshot
-`ab347e9`, resolved on 2026-11-28, and awaits exact-head live acceptance.
+**Current status:** the source-development trial selects
+[Lagrange PR #240](https://github.com/psvensson/lagrange/pull/240) snapshot
+`7d0229e`, resolved on 2026-11-29, and awaits exact-head live acceptance.
+The upstream PR was an open draft at resolution; this trial does not accept or
+merge it.
 No successful source cluster navigation, authorization or unchanged-history
 result is claimed yet. The historical
 published-package lane remains blocked before image creation; Bead `llh`
@@ -12,7 +15,7 @@ for either live result.
 
 | Lane | Trigger | Exact runtime identity | Images |
 | --- | --- | --- | --- |
-| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `ab347e9625a64ed24b7700b8f958bd54d8e3db06`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `7d0229e0237858c25fbbf59cdb18141bf801e034`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | `Published package acceptance (manual) / published-native-cluster` | Explicit `workflow_dispatch` | Locked `lagrange-server@0.4.0`, gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 This is a deliberate development-acceptance contract. The manual package proof
@@ -37,9 +40,10 @@ ignored source additions, the tracked lock and the declared public entry.
 Installed root dependencies are permitted. Source mode does not resolve the
 published package; failures do not select an alternative backend.
 
-The current trial fixes the main revision resolved on 2026-11-28 to the exact
-source identity above. Its manifest still says `0.4.2`, so the version alone
-does not distinguish it from the previously tested release `657b7e3`. The
+The current trial fixes the PR #240 revision resolved on 2026-11-29 to the exact
+source identity above, even if the upstream branch advances. Its manifest still
+says `0.4.2`, so the version alone does not distinguish it from the previously
+tested main `ab347e9` or release `657b7e3` snapshots. The
 public embedding, host/formation configuration and readiness contract remain
 compatible with the existing harness. Upstream changes do not establish a live
 Object Environment result; this fresh-directory proof still requires its own
@@ -65,7 +69,7 @@ Workers start sequentially. The cohort requires exactly the expected three
 active node IDs and retains all worker liveness checks. It then reads only the
 seed's public `/readyz`, because that node's application handle installs and
 serves the graph. The
-[pinned public probe contract](https://github.com/psvensson/lagrange/blob/ab347e9625a64ed24b7700b8f958bd54d8e3db06/docs/bootstrap-readiness-probes.md)
+[pinned public probe contract](https://github.com/psvensson/lagrange/blob/7d0229e0237858c25fbbf59cdb18141bf801e034/docs/bootstrap-readiness-probes.md)
 owns readiness. OE does not infer it from membership, leases or private
 publication rows.
 
@@ -193,11 +197,35 @@ observed the three expected active members and made 577 readiness attempts.
 The last seed result was `ready: false` at 159897 ms; the original 160-second
 startup deadline ended the trial before graph installation or native launch.
 The retained receipt and artifact digest are recorded in that PR. This failed
-release trial does not determine the current `ab347e9` trial's outcome.
+release trial does not determine the current PR #240 trial's outcome.
 
 PR #112 also records its separate installed `0.4.2` package failure at
 `runtime-start`. This source-only trial retains the historical `0.4.0` package
 selection in the table above; it does not repeat or relabel the package trial.
+
+### Main-source comparison: 2026-11-28
+
+[PR #113](https://github.com/psvensson/lagrange-object-environment/pull/113)
+head `2cbfdf341dff93eaabadb0d6317db7071a339410` tested Lagrange main snapshot
+`ab347e9625a64ed24b7700b8f958bd54d8e3db06`, manifest version `0.4.2`, with
+Images `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`.
+[Source run 46122002386, job 140908331768](https://github.com/psvensson/lagrange-object-environment/actions/runs/46122002386/job/140908331768)
+recorded 558 membership attempts and 557 readiness attempts. The last completed
+membership round, 557, had all three expected nodes active and `complete: true`
+at 159737 ms; that same round's seed result was `ready: false` at 159739 ms.
+These are cohort-clock observations. Membership attempt 558 consumed the
+remaining original 160-second startup budget without a completed result; this
+is not evidence of membership loss. Graph installation and native launch were
+not reached.
+
+Artifact `15254222973`, SHA-256
+`f8b241dce6f0e5945a655855852f86056a8134b3f2f6b64d9efd9f5822f1d791`,
+retains this failed source result.
+[Ordinary CI 46122002412](https://github.com/psvensson/lagrange-object-environment/actions/runs/46122002412)
+passed 668 Node tests, 18 browser tests and the full configured native suite.
+Those checks do not establish live source acceptance or determine the new
+PR #240 snapshot's outcome. The current trial preserves the same topology,
+deadlines, public readiness gate and native acceptance requirements.
 
 ## Preserved published-package method
 
