@@ -5,6 +5,7 @@ import {readFile, open} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {timingSafeEqual} from 'node:crypto';
 import {createImageClientAdapter} from '../../src/image-client-adapter.js';
+import {installDevelopmentEnvironment} from './demo-environment.js';
 import {admitRuntimeSelection, PUBLISHED_PACKAGE, validateRuntimeSelection} from './runtime-selection.js';
 
 export const IMAGE = 'native-cluster-demo';
@@ -34,6 +35,10 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
   const api = await import(config.imagesRuntime);
+  const imagesRoot = new URL('../', config.imagesRuntime);
+  const manifest = JSON.parse(await readFile(new URL('package.json', imagesRoot), 'utf8'));
+  assert.equal(typeof manifest.exports?.['./graph'], 'string', 'Public Images graph entry is required');
+  const graph = await import(new URL(manifest.exports['./graph'], imagesRoot).href);
   const ports = [config.restPort, config.adminPort, config.transportPort];
   assert(ports.every((port) => Number.isSafeInteger(port) && port > 0 && port <= 65535));
   assert.equal(new Set(ports).size, 3);
@@ -70,10 +75,15 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       await runtime.images.putObject(IMAGE, {id, shape: api.objectRef(IMAGE, 'shape'),
         slots: {title: api.textValue(title), target}});
     }
+    const environment = await installDevelopmentEnvironment({api, graph, images: runtime.images,
+      imageId: IMAGE, nonce: config.nonce});
     await api.createProject({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
       name: 'Native cluster integration ' + config.nonce});
     for (const key of ['root', 'denied']) await api.addProjectMember({images: runtime.images,
       imageId: IMAGE, projectId: PROJECT, key, role: 'application', target: api.objectRef(IMAGE, key)});
+    await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
+      key: 'environment-catalog', role: 'environment',
+      target: api.objectRef(environment.catalogRef.imageId, environment.catalogRef.objectId)});
     stage('binding-install');
     const types = {
       'slot-value': {kind: 'record', fields: [{name: 'value', type: 'string'}]},
@@ -91,7 +101,7 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
     await api.installImageObjectReadBinding({images: runtime.images, imageId: IMAGE,
       callableInterface: api.objectRef(IMAGE, 'read-interface'), bindingId: 'read-binding', blockId: BLOCK});
     const authority = runtime.authority.issue({principal: 'development-operator',
-      grants: [api.projectObjectId(PROJECT), 'root', 'target'].map((id) => ({
+      grants: [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds].map((id) => ({
         operation: 'object/read', resource: api.objectResource(IMAGE, id),
       }))});
     const adapter = createImageClientAdapter({...api, ...runtime});
@@ -100,7 +110,8 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       project: await runtime.images.getObject(IMAGE, api.projectObjectId(PROJECT)),
       root: await runtime.images.getObject(IMAGE, 'root'),
       target: await runtime.images.getObject(IMAGE, 'target'),
-      history: await runtime.images.history(IMAGE),
+      records: (await runtime.images.listRecords(IMAGE)).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      history: await runtime.images.history(IMAGE, {afterRevision: 0}),
     });
     return {
       service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK,

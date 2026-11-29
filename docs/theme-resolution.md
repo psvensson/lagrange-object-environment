@@ -42,10 +42,10 @@ Each call rereads the graph. These are sequential authorized observations, not
 an atomic multi-object snapshot. There is no cross-call cache, write, default
 creation or automatic substitution after failure.
 
-This implements explicit inheritance and validation from ADR 0015. Effective
-selection through EnvironmentProfile/EnvironmentCatalog, aliases, live
-observation, authorized customization and DOM/GTK realization remain separate
-work. No renderer is styled merely by creating a resolver. Classic Smalltalk
+This implements explicit inheritance and validation from ADR 0015. Profile
+selection, aliases and authorized customization remain separate work. Catalog
+selection, live following and renderer realization have their own boundaries,
+described below. No renderer is styled merely by creating a resolver. Classic Smalltalk
 `←` and `↑` are handled by the separate source-projection boundary.
 
 `test/theme-resolver.integration.test.js` uses real public Images APIs, its
@@ -80,3 +80,21 @@ The resolver also owns [live dependency-aware Theme following](theme-live.md)
 (T5) through the existing authorized image-observation lane; neither Theme
 inheritance nor invalidation policy lives in a renderer.
 `ThemeResolver` continues to know nothing about CSS or GTK.
+
+## Static production native composition
+
+`native_viewer/session.js` calls `resolveCatalogDefault({imageId})` through the
+ordinary remote ImageClientAdapter, omitting authority and Block arguments. The
+read service supplies those independently for every dependency read. It awaits
+the separate NativeStylePort's GTK acknowledgment before ordinary initial view
+work and readiness. On resolution failure it awaits explicit null withdrawal,
+reports a fixed nonready Theme status and leaves the same composition available
+for Refresh. A style-port/renderer/actor failure is terminal, even if cleanup
+subsequently succeeds.
+
+Only startup and explicit Refresh resolve the catalog. Ordinary object navigation
+does not reread it, and a server edit or revocation has no automatic appearance
+notification in this slice. No profile, personal Session, observation transport,
+code palette or installer is supplied to the native composition. The real source
+proof reads its expected foreground independently from the durable baseline
+record set; it does not reuse resolver output or the nonce-to-color projection.

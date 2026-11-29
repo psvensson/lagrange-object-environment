@@ -40,7 +40,8 @@ second lifecycle, and a closed lifecycle cannot restart. See the
 startup cancellation, reentrant close, error ordering and synchronous callback
 requirements. The separate
 [NativeStylePort](architecture/native-style-bridge.md) now provides acknowledged
-JS-to-GTK scalar dispatch and retirement. Catalog application, remote following
+JS-to-GTK scalar dispatch and retirement. The production native viewer uses it
+for static catalog application on startup and explicit Refresh. Remote following
 and native Session lifecycle adoption remain separate; the browser lifecycle's
 synchronous setter contract does not accept that native Promise.
 

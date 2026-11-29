@@ -244,8 +244,10 @@ The six `RENDERER_ADAPTER_METHODS` remain unchanged.
 Bead `lagrange-object-environment-0k7.5` supplies the host-only NativeStylePort:
 GTK dispatch, acknowledgment, bounded custody and explicit retirement, with real
 guest/GTK held apply/withdrawal proofs. It installs the control and close fences
-in the native viewer but does not select a catalog Theme, add remote observation
-or construct a canonical Session. Native lifecycle adoption must still coordinate
+in the native viewer. The separate top.1 composition now resolves the real catalog
+on startup and explicit Refresh, awaits scalar application/withdrawal, and retains
+its composition across recoverable read failures. It adds no remote observation
+or canonical Session. Native lifecycle adoption must still coordinate
 these acknowledgments with ThemeResolver and this existing lifecycle owner.
 It must not pass an async setter to the synchronous browser contract or add a
 second Theme-aware Compositor. Native regression CI remains required.
