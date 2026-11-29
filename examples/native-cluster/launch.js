@@ -14,6 +14,7 @@ import {runDemoCohort} from './demo-cohort.js';
 import {probeDemoReadiness} from './demo-readiness.js';
 import {DEMO_CLEANUP_MS} from './demo-limits.js';
 import {verifyDemoGuardian} from './demo-guardian.js';
+import {createDemoProgress} from './demo-progress.js';
 import {IMAGE, PROJECT} from './deployment.js';
 
 const HELP = `Usage: npm run demo:native -- --images-checkout PATH --native-binary PATH [--data-parent PATH]
@@ -181,21 +182,42 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
   return {runDirectory, provenance, selection};
 }
 
-export async function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2),
+  {runSession = runNativeDemoSession, output = process.stdout} = {}) {
   const options = parseDemoArguments(args);
   if (options.help) { process.stdout.write(HELP); return; }
   const controller = new AbortController();
+  const progress = createDemoProgress({output, onFailure: (error) => controller.abort(error)});
   let signalCode = 0;
-  const interrupt = () => { signalCode = 130; controller.abort(new Error('Demo interrupted')); };
-  const terminate = () => { signalCode = 143; controller.abort(new Error('Demo terminated')); };
+  function cancel(code, message) {
+    signalCode = code; // Only an actual signal handler admits cancellation wording/status.
+    controller.abort(new Error(message));
+    progress.cancellationRequested();
+  }
+  const interrupt = () => cancel(130, 'Demo interrupted');
+  const terminate = () => cancel(143, 'Demo terminated');
   process.once('SIGINT', interrupt); process.once('SIGTERM', terminate);
-  try { await runNativeDemoSession(options, {signal: controller.signal}); }
-  catch (error) {
-    if (controller.signal.aborted) process.exitCode = signalCode;
-    throw error;
+  let sessionSucceeded = false, sessionError, outputError;
+  try {
+    try {
+      progress.stage('Checking runtime prerequisites');
+      await runSession(options, {signal: controller.signal, onStage: (stage) => progress.stage(stage)});
+      sessionSucceeded = true;
+    } catch (error) { sessionError = error; }
+    finally {
+      try { await progress.close({succeeded: sessionSucceeded, cancelled: signalCode !== 0}); }
+      catch (error) { outputError = error; }
+    }
   } finally {
     process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate);
+    if (signalCode) process.exitCode = signalCode;
   }
+  if (!sessionSucceeded && outputError && outputError !== sessionError) {
+    throw new AggregateError([sessionError, outputError],
+      'Native demo failed and progress output failed', {cause: sessionError});
+  }
+  if (!sessionSucceeded) throw sessionError;
+  if (outputError) throw outputError;
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

@@ -151,6 +151,37 @@ The first tour opens the Project, inspects `root`, follows its reference to
 method replacement, live observation and Theme composition retain their
 separate contracts.
 
+## Launch feedback
+
+The interactive launcher prints each reported stage with total elapsed time.
+While waiting, it repeats the last report every five seconds and shows how
+long ago that report arrived. For example, the format is:
+
+```text
+[0.0s] Checking runtime prerequisites
+[5.0s] Still waiting for the session; last reported stage: Checking runtime prerequisites; reported 5.0s ago
+```
+
+A reminder describes the last report; it does not measure forward progress or
+say that the named operation remains incomplete. Some stage reports are receipts
+for work already completed. No percentage, completion estimate, readiness
+verdict or deadline extension is inferred from elapsed time. A new report resets
+only its own age, while the total launch clock continues.
+
+Periodic output pauses after the cohort's actual `Ready: ...` report and resumes
+when a later cleanup or source-recheck stage arrives. Ctrl-C or SIGTERM first
+reports that cancellation was requested and session cleanup is still awaited.
+Only the session's return admits a clean terminal message; a cleanup failure
+remains a failed command. The cancellation exit statuses remain 130 and 143.
+
+The reporter stops its timer at closure or output failure and waits for the
+stdout writes it admitted. An output failure requests the existing session's
+cancellation/cleanup and fails the command, including a failure writing the
+terminal message. It cannot turn an output error into successful signal
+cancellation. The machine-readable provenance, source-acceptance events and
+their existing elapsed fields are unchanged; reminder ticks add no evidence.
+`--help` and argument rejection start no reporter or runtime.
+
 ## Real source acceptance
 
 The automatic [Native source development workflow](../../.github/workflows/native-source.yml)
