@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {api, loadError, fixture, transport, deferred, IMAGE, OTHER_IMAGE, PROJECT, BLOCK}
   from './support/image-read-service.js';
 import {createImageReadService} from '../hosts/image-read-service/server.js';
-import {IMAGE_READ_PROTOCOL as protocol} from '../src/image-read-connection.js';
+import {IMAGE_READ_PROTOCOL as protocol, IMAGE_SESSION_PROTOCOL} from '../src/image-read-connection.js';
 import {
   createImageReadConnection, createRemoteImageClientAdapter, createImageClientAdapter,
   createProjectBrowser, createProjectSubject, createProjectPresentationProvider,
@@ -206,6 +206,34 @@ test('overlapping principals on one TCP connection never share ambient authority
   const [alice, bob] = await pipe.done;
   assert.equal(alice.status, 200); assert.equal(bob.status, 403);
   assert.equal(json(alice).result.slots.title.value, IMAGE);
+});
+
+test('overlapping authenticated sessions on one pipelined socket retain their selected principal and context', enabled, async (t) => {
+  const f = await fixture({observation: true});
+  const held = deferred(), entered = deferred();
+  let service;
+  t.after(async () => { held.resolve(); try { await service?.close(); } finally { await f.runtime.close(); } });
+  const contexts = [];
+  service = await createImageReadService({...f.config, adapter: {...f.adapter,
+    async readProject(args) {
+      contexts.push(args.authority);
+      if (args.authority === f.contexts.get('alice')) await held.promise;
+      else entered.resolve();
+      return f.adapter.readProject(args);
+    },
+  }});
+  const {port} = await service.listen();
+  const pipe = pipelined(port, ['alice', 'bob'].map((identity) => ({token: f.tokens.get(identity),
+    body: {...project, protocol: IMAGE_SESSION_PROTOCOL}})));
+  t.after(() => pipe.socket.destroy());
+  try {
+    await entered.promise;
+    assert.equal(service.pendingOperations, 2, 'the second authenticated read really overlaps the first');
+  } finally { held.resolve(); }
+  const [alice, bob] = (await pipe.done).map(json);
+  assert.equal(alice.principal, 'alice'); assert.equal(bob.principal, 'bob');
+  assert.deepEqual(contexts, [f.contexts.get('alice'), f.contexts.get('bob')]);
+  assert.deepEqual(alice.result, bob.result, 'principal identity remains independent of equal semantic results');
 });
 
 test('malformed, oversized, stalled and operational failures have safe bounded responses', enabled, async (t) => {

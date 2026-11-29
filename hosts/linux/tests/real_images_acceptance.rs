@@ -40,6 +40,10 @@ fn environment_loader() -> EmbeddedLoader {
             include_str!("../../../src/image-observation.js"),
         )
         .with_module(
+            "image-read-connection",
+            include_str!("../../../src/image-read-connection.js"),
+        )
+        .with_module(
             "command-router",
             include_str!("../../../src/command-router.js"),
         )

@@ -1,4 +1,5 @@
-import {observeChanges} from './image-observation.js';
+import {observeChanges, createSharedObservationFeed} from './image-observation.js';
+import {imageReadFailureCode} from './image-read-connection.js';
 import {createCommandDispatcher} from './command-dispatcher.js';
 import {decodePerspective, encodePerspectiveRecord, encodePresentations} from './perspective-projection.js';
 
@@ -868,6 +869,35 @@ function createImageClientAdapter(client) {
     });
   }
 
+  /** Admit one installed metadata-only observation capability. The public
+   * Images parser/interface own its grammar; per-call authority stays with
+   * the existing lane invocation, and binding admission reads no object data.
+   */
+  async function bindObservation({imageId, blockId}) {
+    const {parseImageObservationBindingArtifact, resolveCallableInterface, assertObservationInterface} = client;
+    for (const [name, helper] of Object.entries({
+      parseImageObservationBindingArtifact, resolveCallableInterface, assertObservationInterface,
+    })) {
+      if (typeof helper !== 'function') throw new TypeError('observation requires public Images helper: ' + name);
+    }
+    const block = await images.getBlock(imageId, blockId);
+    if (!block || block.imageId !== imageId || block.id !== blockId
+        || block.environment !== null || block.code?.kind !== 'ref'
+        || block.code.imageId !== imageId) {
+      throw new TypeError('observation requires a local Block with no lexical environment');
+    }
+    const artifact = await images.getCodeArtifact(imageId, block.code.objectId);
+    if (!artifact || artifact.imageId !== imageId || artifact.id !== block.code.objectId) {
+      throw new TypeError('observation binding must belong to its target image');
+    }
+    parseImageObservationBindingArtifact(artifact);
+    const {descriptor} = await resolveCallableInterface(images, artifact, 'observation');
+    assertObservationInterface(descriptor);
+    return Object.freeze({imageId,
+      pull: ({afterCursor, authority}) => observePull({imageId, afterCursor, authority, blockId}),
+    });
+  }
+
   async function bindTextSlotMutation({imageId, blockId}) {
     const {parseImageMutationBindingArtifact, resolveCallableInterface, resolveDeclaredType} = client;
     for (const [name, helper] of Object.entries({
@@ -1322,6 +1352,7 @@ function createImageClientAdapter(client) {
     mutateObject,
     bindTextSlotMutation,
     bindObjectRead,
+    bindObservation,
     ensurePerspectiveSchema,
     savePerspective,
     loadPerspective,
@@ -1366,6 +1397,8 @@ function createImageClientAdapter(client) {
   return api;
 }
 
+const observationConnections = new WeakSet();
+
 function createRemoteImageClientAdapter({connection} = {}) {
   if (!connection || typeof connection.readProject !== 'function' || typeof connection.readObject !== 'function') {
     throw new TypeError('Remote image adapter requires a read connection');
@@ -1375,7 +1408,7 @@ function createRemoteImageClientAdapter({connection} = {}) {
       throw new TypeError('Remote reads use server-side authority and binding selection');
     }
   }
-  return Object.freeze({
+  const reads = {
     projectWritableFields: Object.freeze([]),
     writableSlots: Object.freeze([]),
     readProject({imageId, projectId, authority = null} = {}) {
@@ -1386,7 +1419,50 @@ function createRemoteImageClientAdapter({connection} = {}) {
       remoteContext(authority, blockId);
       return connection.readObject({imageId, objectId});
     },
-  });
+  };
+  if (connection.authenticatedSession !== true) return Object.freeze(reads);
+  if (typeof connection.imageId !== 'string' || connection.imageId.length === 0
+      || typeof connection.openSession !== 'function' || typeof connection.observePull !== 'function'
+      || typeof connection.close !== 'function' || !connection.signal
+      || typeof connection.signal.aborted !== 'boolean'
+      || typeof connection.signal.addEventListener !== 'function'
+      || typeof connection.signal.removeEventListener !== 'function') {
+    throw new TypeError('Authenticated remote observation requires a bound connection and lifetime signal');
+  }
+  // Claim the actual connection before constructing any feed or issuing I/O.
+  // Quiescence, failed generations and close never release its lifetime claim.
+  if (observationConnections.has(connection)) throw new TypeError('Authenticated connection already has an image adapter');
+  observationConnections.add(connection);
+  try {
+    const feed = createSharedObservationFeed({poll: (afterCursor, options) =>
+      connection.observePull({imageId: connection.imageId, afterCursor}, options)});
+    const onClose = () => {
+      connection.signal.removeEventListener('abort', onClose);
+      const reason = connection.signal.reason;
+      // Only the protocol owner's minted CLOSED identity is an owned stop.
+      feed.close(imageReadFailureCode(reason) === 'CLOSED' ? undefined : reason);
+    };
+    connection.signal.addEventListener('abort', onClose, {once: true});
+    if (connection.signal.aborted) onClose();
+    return Object.freeze({...reads, bindingMode: 'server-bound',
+      readProject({imageId, projectId, authority = null, blockId} = {}) {
+        remoteContext(authority, blockId);
+        return connection.readProject({imageId, projectId});
+      },
+      openObservation({imageId, signal, authority = null, blockId, ...extra} = {}) {
+        remoteContext(authority, blockId);
+        if (imageId !== connection.imageId || Object.keys(extra).length !== 0) {
+          throw new TypeError('Remote observation requires its bound image and no caller binding options');
+        }
+        return feed.open({signal});
+      },
+    });
+  } catch (error) {
+    // A partially constructed authenticated adapter cannot be replaced on the
+    // same connection. Fence it and retain the exclusive WeakSet claim.
+    connection.close();
+    throw error;
+  }
 }
 
 // Decode the object id embedded in an object-scoped version token's scope, via
@@ -1413,6 +1489,7 @@ function makeObjectIdDecoder(objectResource, parseObjectResource) {
 export {
   PROBE_SHAPE_SLOTS,
   PROBE_TYPE_DECLARATIONS,
+  OBSERVATION_TYPE_DECLARATIONS,
   createImageClientAdapter,
   createImageProvisioningPort,
   createRemoteImageClientAdapter,

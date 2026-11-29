@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import {readFile, open} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {timingSafeEqual} from 'node:crypto';
-import {createImageClientAdapter} from '../../src/image-client-adapter.js';
+import {createImageClientAdapter, OBSERVATION_TYPE_DECLARATIONS} from '../../src/image-client-adapter.js';
 import {installDevelopmentEnvironment} from './demo-environment.js';
 import {admitRuntimeSelection, PUBLISHED_PACKAGE, validateRuntimeSelection} from './runtime-selection.js';
 
 export const IMAGE = 'native-cluster-demo';
 export const PROJECT = 'integration';
 export const BLOCK = 'read-object';
+export const OBSERVATION_BLOCK = 'observe-image';
 // Legacy published acceptance keeps its original identity pair.
 export const IMAGES_REVISION = PUBLISHED_PACKAGE.imagesRevision;
 export const LAGRANGE_REVISION = PUBLISHED_PACKAGE.revision;
@@ -100,6 +101,10 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       functionName: 'read', parameters: ['string'], result: 'object-read-result', types});
     await api.installImageObjectReadBinding({images: runtime.images, imageId: IMAGE,
       callableInterface: api.objectRef(IMAGE, 'read-interface'), bindingId: 'read-binding', blockId: BLOCK});
+    await api.installCallableInterfaceV2({images: runtime.images, imageId: IMAGE, interfaceId: 'observe-interface',
+      functionName: 'observe', parameters: ['string'], result: 'obs-result', types: OBSERVATION_TYPE_DECLARATIONS});
+    await api.installImageObservationBinding({images: runtime.images, imageId: IMAGE,
+      callableInterface: api.objectRef(IMAGE, 'observe-interface'), bindingId: 'observe-binding', blockId: OBSERVATION_BLOCK});
     const authority = runtime.authority.issue({principal: 'development-operator',
       grants: [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds].map((id) => ({
         operation: 'object/read', resource: api.objectResource(IMAGE, id),
@@ -114,13 +119,14 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       history: await runtime.images.history(IMAGE, {afterRevision: 0}),
     });
     return {
-      service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK,
+      service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
         authenticateRequest(request) {
           const supplied = Buffer.from(request.headers.authorization ?? '');
           return supplied.length === expected.length && timingSafeEqual(supplied, expected)
             ? 'development-operator' : null;
         },
         authorityForIdentity: (identity) => identity === 'development-operator' ? authority : null,
+        principalForAuthority: (context) => runtime.authority.principalOf(context),
       },
       provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable,
         lagrangeVersion: selection.version, lagrangeRevision: selection.revision,

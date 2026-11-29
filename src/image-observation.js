@@ -31,6 +31,17 @@
 const CHANGE_TYPE = Object.freeze({
   RECORD_PUT: 'record.put',
 });
+const EMPTY_PULL_INTERVAL_MS = 50;
+const MAX_SUBSCRIPTIONS = 3;
+const MAX_QUEUED_CHANGES = 256;
+const MAX_QUEUED_BYTES = 256 * 1024;
+
+class ObservationOverflowError extends Error {
+  constructor() {
+    super('Observation subscription exceeded its bounded queue.');
+    this.name = 'ObservationOverflowError';
+  }
+}
 
 /**
  * Map one lane obs-event to the normalized Change: an INVALIDATION carrying
@@ -102,7 +113,7 @@ function assertLaneResult(result) {
  * filtering or sorting here: ordering, per-authority filtering and cursor
  * opacity are owned lane-side.
  */
-function observeChanges({poll, afterCursor = undefined, signal = undefined, intervalMs = 50} = {}) {
+function observeChanges({poll, afterCursor = undefined, signal = undefined, intervalMs = EMPTY_PULL_INTERVAL_MS} = {}) {
   // Validate eagerly: an async generator body does not run until first
   // iteration, so argument errors must be raised here, at call time.
   if (typeof poll !== 'function') {
@@ -118,6 +129,15 @@ function observeChanges({poll, afterCursor = undefined, signal = undefined, inte
 }
 
 async function* observeChangesIter({poll, afterCursor, signal, intervalMs}) {
+  for await (const batch of observationBatches({poll, afterCursor, signal, intervalMs})) {
+    for (const event of batch.events) yield normalizeChange(event);
+  }
+}
+
+// One opaque-cursor and empty-pull policy for legacy iteration and shared
+// fanout. Both use normalizeChange; fanout validates its whole batch before
+// publication, while legacy iteration preserves lazy event validation.
+async function* observationBatches({poll, afterCursor, signal, intervalMs}) {
   // Omitted or '' = live-follow from the current end; the lane treats the
   // empty after-cursor as "start at the current high-water mark."
   let cursor = afterCursor ?? '';
@@ -125,9 +145,7 @@ async function* observeChangesIter({poll, afterCursor, signal, intervalMs}) {
     throwIfAborted(signal);
     const result = assertLaneResult(await poll(cursor));
     throwIfAborted(signal);
-    for (const event of result.events) {
-      yield normalizeChange(event);
-    }
+    yield {events: result.events, cursor: result.cursor};
     // The lane's high-water token drives the next poll — never arithmetic.
     cursor = result.cursor;
     if (result.events.length === 0) {
@@ -136,20 +154,190 @@ async function* observeChangesIter({poll, afterCursor, signal, intervalMs}) {
   }
 }
 
+function abortError() {
+  const error = new Error('observation aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function assertSignal(signal) {
+  if (signal !== undefined && (!signal || typeof signal.aborted !== 'boolean'
+      || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) {
+    throw new TypeError('observation requires an AbortSignal');
+  }
+}
+
+// The native host supplies the same standard UTF-8 encoder as the browser.
+// Count serialized metadata, not UTF-16 code units or a Node-only Buffer size.
+function changeBytes(change) {
+  return new TextEncoder().encode(JSON.stringify(change)).byteLength;
+}
+
+/** One image/connection feed. Transport settlement remains with the caller.
+ * open reserves synchronously, then anchors before returning a frozen lease.
+ * close() is owned cancellation; close(error) is an operational failure.
+ * The optional owner signal means cancellation; protocol owners translate
+ * their terminal failure reasons through close(error), not error-name guesses.
+ */
+function createSharedObservationFeed({poll, signal} = {}) {
+  if (typeof poll !== 'function') throw new TypeError('Shared observation requires a poll function');
+  assertSignal(signal);
+  const subscriptions = new Set();
+  let generation = null, closed = false, closeError;
+
+  function quiesce(current) {
+    if (generation !== current) return;
+    generation = null;
+    current.controller.abort();
+  }
+
+  function retire(entry, error, failed = false) {
+    if (!subscriptions.delete(entry)) return;
+    const opening = entry.opening;
+    entry.opening = false;
+    entry.retired = true;
+    entry.failed = failed;
+    entry.error = error;
+    entry.queue.length = 0;
+    entry.bytes = 2; // The serialized empty array.
+    entry.signal?.removeEventListener('abort', entry.onAbort);
+    if (entry.waiter) {
+      const waiter = entry.waiter;
+      entry.waiter = null;
+      if (failed) waiter.reject(error);
+      else waiter.resolve({done: true, value: undefined});
+    }
+    if (opening) entry.rejectOpen(failed ? error : abortError());
+    if (failed) entry.rejectDone(error);
+    else entry.resolveDone();
+    if (subscriptions.size === 0) quiesce(entry.generation);
+  }
+
+  function admit(entry, cursor) {
+    if (entry.retired || !entry.opening) return;
+    entry.opening = false;
+    entry.resolveOpen(Object.freeze({cursor, changes: entry.changes,
+      stop: () => retire(entry), done: entry.done}));
+  }
+
+  function publish(entry, change, bytes) {
+    if (entry.retired) return;
+    if (entry.waiter) {
+      const waiter = entry.waiter;
+      entry.waiter = null;
+      waiter.resolve({done: false, value: change});
+      return;
+    }
+    const additional = bytes + (entry.queue.length ? 1 : 0);
+    if (entry.queue.length >= MAX_QUEUED_CHANGES || entry.bytes + additional > MAX_QUEUED_BYTES) {
+      retire(entry, new ObservationOverflowError(), true);
+      return;
+    }
+    entry.queue.push({change, bytes});
+    entry.bytes += additional;
+  }
+
+  async function run(current) {
+    try {
+      const batches = observationBatches({
+        poll: (cursor) => poll(cursor, {signal: current.controller.signal}),
+        afterCursor: '', signal: current.controller.signal, intervalMs: EMPTY_PULL_INTERVAL_MS,
+      });
+      for await (const batch of batches) {
+        if (closed || generation !== current) return;
+        // No await occurs during fanout/high-water publication. Later openings
+        // either join this complete batch or capture its completed high-water.
+        const changes = batch.events.map((event) => {
+          const change = normalizeChange(event);
+          return {change, bytes: changeBytes(change)};
+        });
+        current.cursor = batch.cursor;
+        for (const entry of subscriptions) {
+          for (const {change, bytes} of changes) publish(entry, change, bytes);
+        }
+        current.anchored = true;
+        for (const entry of subscriptions) admit(entry, current.cursor);
+      }
+    } catch (error) {
+      // A retired generation still observes its admitted pull's late outcome.
+      // It cannot fail a replacement generation or release that one's leases.
+      if (closed || generation !== current) return;
+      quiesce(current);
+      for (const entry of [...subscriptions]) retire(entry, error, true);
+    }
+  }
+
+  function open({signal: subscriberSignal} = {}) {
+    assertSignal(subscriberSignal);
+    if (closed) return Promise.reject(closeError ?? abortError());
+    if (subscriberSignal?.aborted) return Promise.reject(abortError());
+    if (subscriptions.size >= MAX_SUBSCRIPTIONS) {
+      return Promise.reject(new RangeError('Observation permits at most three pending or active subscriptions'));
+    }
+    let resolveOpen, rejectOpen, resolveDone, rejectDone;
+    const opened = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject; });
+    const done = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+    // Preserve both original promises while owning rejection from the moment
+    // a reservation exists, including cancellation before the anchor returns.
+    opened.catch(() => {});
+    done.catch(() => {});
+    const entry = {opening: true, retired: false, failed: false, error: undefined,
+      queue: [], bytes: 2, waiter: null, signal: subscriberSignal,
+      resolveOpen, rejectOpen, resolveDone, rejectDone, done};
+    entry.changes = Object.freeze({
+      [Symbol.asyncIterator]() { return this; },
+      next() {
+        if (entry.failed) return Promise.reject(entry.error);
+        if (entry.retired) return Promise.resolve({done: true, value: undefined});
+        if (entry.queue.length) {
+          const {change, bytes} = entry.queue.shift();
+          entry.bytes -= bytes + (entry.queue.length ? 1 : 0);
+          return Promise.resolve({done: false, value: change});
+        }
+        if (entry.waiter) return Promise.reject(new TypeError('Only one observation next() may be pending'));
+        return new Promise((resolve, reject) => { entry.waiter = {resolve, reject}; });
+      },
+      return() {
+        retire(entry);
+        return Promise.resolve({done: true, value: undefined});
+      },
+    });
+    entry.onAbort = () => retire(entry);
+    const start = generation === null;
+    const current = generation ??= {controller: new AbortController(), anchored: false, cursor: undefined};
+    entry.generation = current;
+    subscriptions.add(entry); // Pending anchors count against the same budget.
+    subscriberSignal?.addEventListener('abort', entry.onAbort, {once: true});
+    if (subscriberSignal?.aborted) retire(entry);
+    else if (current.anchored) admit(entry, current.cursor);
+    if (start && generation === current) void run(current);
+    return opened;
+  }
+
+  function close(error) {
+    if (closed) return;
+    closed = true;
+    closeError = error;
+    signal?.removeEventListener('abort', onAbort);
+    if (generation) quiesce(generation);
+    for (const entry of [...subscriptions]) retire(entry, error, error !== undefined);
+  }
+  const onAbort = () => close();
+  signal?.addEventListener('abort', onAbort, {once: true});
+  if (signal?.aborted) close();
+  return Object.freeze({open, close});
+}
+
 function throwIfAborted(signal) {
   if (signal?.aborted) {
-    const error = new Error('observation aborted');
-    error.name = 'AbortError';
-    throw error;
+    throw abortError();
   }
 }
 
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      const error = new Error('observation aborted');
-      error.name = 'AbortError';
-      reject(error);
+      reject(abortError());
       return;
     }
     const timer = setTimeout(() => {
@@ -159,9 +347,7 @@ function sleep(ms, signal) {
     const onAbort = () => {
       clearTimeout(timer);
       cleanup();
-      const error = new Error('observation aborted');
-      error.name = 'AbortError';
-      reject(error);
+      reject(abortError());
     };
     const cleanup = () => signal?.removeEventListener?.('abort', onAbort);
     signal?.addEventListener?.('abort', onAbort, {once: true});
@@ -172,4 +358,6 @@ export {
   CHANGE_TYPE,
   normalizeChange,
   observeChanges,
+  createSharedObservationFeed,
+  ObservationOverflowError,
 };

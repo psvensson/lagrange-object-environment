@@ -16,6 +16,7 @@ export {
   CHANGE_TYPE,
   normalizeChange,
   observeChanges,
+  ObservationOverflowError,
 } from './image-observation.js';
 
 export {
@@ -95,7 +96,7 @@ export {
   refToEdgeString,
 } from './image-client-adapter.js';
 
-export {createImageReadConnection} from './image-read-connection.js';
+export {createImageReadConnection, imageReadFailureCode} from './image-read-connection.js';
 
 export {createThemeResolver, ThemeResolutionError} from './theme-resolver.js';
 
