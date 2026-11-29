@@ -72,7 +72,9 @@ function navigationRef(value) {
       || (imageId !== undefined && typeof imageId !== 'string')) {
     throw new UnsupportedNavigationTargetError();
   }
-  return Object.freeze({kind: 'ref', objectId, ...(imageId === undefined ? {} : {imageId})});
+  // Retain the public Images ordinary-ref serialization order while copying
+  // only identity data; callers may supply those fields in any order.
+  return Object.freeze({kind: 'ref', ...(imageId === undefined ? {} : {imageId}), objectId});
 }
 
 function resolveNavigatorItem(presentationDescriptor, key) {

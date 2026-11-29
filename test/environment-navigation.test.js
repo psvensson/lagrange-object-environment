@@ -228,16 +228,47 @@ test('navigation: bounded history keeps 64 visits and adjacent duplicates alone 
   assert.equal((await h.shell.goBack()).subject.objectId, '1', 'a nonadjacent revisit is a separate visit');
 });
 
-test('navigation: image identity, including absent versus empty, never collapses object IDs', bounded, async t => {
+test('navigation: canonical ref copies preserve serialized shape and distinct optional image identities', bounded, async t => {
   const h = harness(t);
-  const targets = [ref('same', 'image-a'), ref('same', 'image-b'), {kind: 'ref', objectId: 'same'}, ref('same', '')];
+  // Deliberately reorder caller fields and include data that cannot enter a
+  // visit. These strings match the established public ordinary-ref shape,
+  // independently of the shell's copy implementation.
+  const targets = [
+    {objectId: 'same', imageId: 'image-a', kind: 'ref', authority: 'private-authority'},
+    {imageId: 'image-b', objectId: 'same', kind: 'ref', versionToken: 'private-token'},
+    {objectId: 'same', kind: 'ref', title: 'private-label'},
+    {imageId: '', objectId: 'same', kind: 'ref', title: 'private-label'},
+  ];
+  const serialized = [
+    '{"kind":"ref","imageId":"image-a","objectId":"same"}',
+    '{"kind":"ref","imageId":"image-b","objectId":"same"}',
+    '{"kind":"ref","objectId":"same"}',
+    '{"kind":"ref","imageId":"","objectId":"same"}',
+  ];
+  function assertCurrent(index, selected = true) {
+    const current = h.shell.navigationState().current;
+    const subjects = [current, h.descriptor().subject];
+    if (selected) subjects.push(h.selectionModel.selectedSubject());
+    for (const subject of subjects) {
+      assert.equal(JSON.stringify(subject), serialized[index]);
+      assert.equal(Object.hasOwn(subject, 'imageId'), index !== 2);
+    }
+    assert.notEqual(current, targets[index], 'history retains a copy of the caller ref');
+    assert.equal(Object.isFrozen(current), true);
+  }
   for (let i = 0; i < targets.length; i += 1) h.put(targets[i], `distinct-${i}`);
   await h.shell.openWorkspace(targets[0]);
-  for (const target of targets.slice(1)) await h.shell.selectObject(target);
+  assertCurrent(0, false);
+  for (let i = 1; i < targets.length; i += 1) {
+    await h.shell.selectObject(targets[i]);
+    assertCurrent(i);
+  }
   for (let i = 2; i >= 0; i -= 1) {
     assert.equal((await h.shell.goBack()).parameters.fields.title.value, `distinct-${i}`);
-    assert.deepEqual(h.shell.navigationState().current, targets[i]);
+    assertCurrent(i);
   }
+  await h.shell.selectObject({objectId: 'same', imageId: undefined, kind: 'ref'});
+  assertCurrent(2);
 });
 
 test('navigation: a previously readable history entry is reread and replaced by current refusal', bounded, async t => {
@@ -266,8 +297,9 @@ test('navigation: a retargeted Project member activates its new target while Bac
   await h.shell.openWorkspace(root);
   let project = Object.freeze({format: 'lagrange-project/v1', projectId: 'project', name: 'Project', namespace: null,
     members: [Object.freeze({key: 'stable-member', role: 'object', target: a})]});
+  const projectToken = 'opaque-project-token';
   const browser = createProjectBrowser({compositor: h.compositor, presentationRegistry: h.registry,
-    adapter: {projectWritableFields: [], readProject: async () => ({descriptor: project, versionToken: null})}});
+    adapter: {projectWritableFields: [], readProject: async () => ({descriptor: project, versionToken: projectToken})}});
   await browser.open(createProjectSubject({imageId: 'img', projectId: 'project'}));
   assert.equal(h.compositor.liveView(browser.viewId).presentationDescriptor.parameters.project, project);
   assert.equal(await h.shell.handleActivateItem({viewId: browser.viewId, key: 0, resolveItem: browser.resolveItem}), a);
