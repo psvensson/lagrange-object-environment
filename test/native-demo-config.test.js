@@ -5,8 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {parseDemoArguments, demoNodeProcessOptions, createDemoTopology,
+import {parseDemoArguments, demoNodeProcessOptions, createDemoTopology, copyDemoTopology,
   verifyDemoPrerequisites} from '../examples/native-cluster/demo-config.js';
+import {DEMO_STARTUP_MS, DEMO_CLEANUP_MS, SOURCE_DEVELOPMENT_BOUNDS}
+  from '../examples/native-cluster/demo-limits.js';
 import {IMAGES_REVISION, LAGRANGE_REVISION} from '../examples/native-cluster/deployment.js';
 import {SOURCE_DEVELOPMENT, PUBLISHED_PACKAGE} from '../examples/native-cluster/runtime-selection.js';
 
@@ -29,7 +31,7 @@ test('help needs no paths and strict arguments refuse unknown or missing inputs'
     {help: false, imagesCheckout: '/image', nativeBinary: '/client', dataParent: null});
 });
 
-test('source selection is explicit and requires the actual shared host identity', () => {
+test('source selection is explicit and requires the actual physical host identity', () => {
   const base = ['--images-checkout', '/images', '--native-binary', '/native'];
   assert.deepEqual(parseDemoArguments([...base, '--lagrange-checkout', '/source', '--host-id', 'runner-1']),
     {help: false, imagesCheckout: '/images', nativeBinary: '/native', dataParent: null,
@@ -41,7 +43,11 @@ test('source selection is explicit and requires the actual shared host identity'
 });
 
 test('exactly one seed and two joiners have nine distinct listeners and three separate stores', () => {
-  const nodes = createDemoTopology({runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS});
+  const record = createDemoTopology({runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS});
+  const {nodes, topology, startupMs} = record;
+  assert.equal(Object.isFrozen(record), true);
+  assert.deepEqual(topology, {processCount: 3, configuredReplicationFactor: 3});
+  assert.equal(startupMs, 160_000);
   assert.equal(nodes.length, 3);
   assert.deepEqual(nodes.map(({role}) => role), ['seed', 'joiner', 'joiner']);
   assert.deepEqual(nodes.map(({configuration: c}) => c.node.id), IDS);
@@ -61,25 +67,107 @@ test('exactly one seed and two joiners have nine distinct listeners and three se
   }
 });
 
-test('source topology keeps configured replica counts, shares one real host and declares that host count only on seed', () => {
-  const topology = {runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS};
-  const nodes = createDemoTopology({...topology, selection: SOURCE_SELECTION, hostId: 'physical-host-1'});
-  assert.deepEqual(nodes.map(({configuration}) => configuration.node.hostId),
-    ['physical-host-1', 'physical-host-1', 'physical-host-1']);
-  assert.deepEqual(nodes[0].configuration.formation, {declaredHostCount: 1});
+test('source research models three hosts on one physical machine and declares formation only on seed', () => {
+  const input = {runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS};
+  const record = createDemoTopology({...input, selection: SOURCE_SELECTION, hostId: 'physical-host-1'});
+  const {nodes, topology, startupMs} = record;
+  const modeledHostIds = IDS.map(id => `oe-local-research-${id}`);
+  assert.equal(Object.isFrozen(record), true);
+  assert.equal(Object.isFrozen(topology), true);
+  assert.equal(Object.isFrozen(topology.modeledHostIds), true);
+  assert.equal(startupMs, 600_000);
+  assert.deepEqual(topology, {profile: 'local-research', processCount: 3, configuredReplicationFactor: 3,
+    physicalHostCount: 1, physicalHostId: 'physical-host-1', declaredHostCount: 3, modeledHostIds});
+  assert.deepEqual(nodes.map(({configuration}) => configuration.node.hostId), modeledHostIds);
+  assert.equal(new Set(modeledHostIds).size, 3);
+  assert.deepEqual(nodes[0].configuration.formation, {declaredHostCount: 3});
   for (const node of nodes.slice(1)) assert.equal(Object.hasOwn(node.configuration, 'formation'), false);
   for (const node of nodes) {
     assert.equal(node.configuration.messageGroup.replicaCount, 3);
     assert.equal(node.configuration.partition.defaultReplicaCount, 3);
     const child = demoNodeProcessOptions({NODE_HOST_ID: 'ambient-foreign'}, node);
-    assert.equal(child.env.NODE_HOST_ID, 'physical-host-1');
+    assert.equal(child.env.NODE_HOST_ID, node.configuration.node.hostId);
+    assert.notEqual(child.env.NODE_HOST_ID, topology.physicalHostId);
   }
-  assert.throws(() => createDemoTopology({...topology, selection: SOURCE_SELECTION}), /explicit --host-id/);
-  const published = createDemoTopology({...topology,
+  assert.throws(() => createDemoTopology({...input, selection: SOURCE_SELECTION}), /explicit --host-id/);
+  const published = createDemoTopology({...input,
     selection: {...PUBLISHED_PACKAGE, specifier: 'file:///published/src/public-api.js'}});
-  for (const node of published) {
+  assert.deepEqual(published.topology, {processCount: 3, configuredReplicationFactor: 3});
+  assert.equal(published.startupMs, 160_000);
+  for (const node of published.nodes) {
     assert.equal(Object.hasOwn(node.configuration.node, 'hostId'), false);
     assert.equal(Object.hasOwn(node.configuration, 'formation'), false);
+  }
+});
+
+test('prospective source bounds retain the historical package startup and one cleanup reserve', () => {
+  assert.equal(DEMO_STARTUP_MS, 160_000);
+  assert.equal(DEMO_CLEANUP_MS, 15_000);
+  assert.deepEqual(SOURCE_DEVELOPMENT_BOUNDS,
+    {startupMs: 600_000, acceptanceMs: 900_000, cleanupMs: 15_000});
+  assert.equal(Object.isFrozen(SOURCE_DEVELOPMENT_BOUNDS), true);
+  assert.equal(SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs, 885_000);
+  assert.equal(SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs
+    - SOURCE_DEVELOPMENT_BOUNDS.startupMs, 285_000);
+});
+
+test('topology copies detach and freeze exactly the source or package declaration', () => {
+  for (const selection of [undefined, SOURCE_SELECTION]) {
+    const original = structuredClone(createDemoTopology({runDirectory: '/fresh/demo', ports: PORTS,
+      nodeIds: IDS, selection, hostId: 'physical-host-1'}).topology);
+    const expected = structuredClone(original);
+    const copy = copyDemoTopology(original);
+    assert.deepEqual(copy, expected);
+    assert.notEqual(copy, original);
+    assert.equal(Object.isFrozen(copy), true);
+    original.processCount = 1;
+    if (selection) {
+      assert.notEqual(copy.modeledHostIds, original.modeledHostIds);
+      assert.equal(Object.isFrozen(copy.modeledHostIds), true);
+      original.modeledHostIds[0] = 'changed-after-copy';
+    }
+    assert.deepEqual(copy, expected);
+  }
+});
+
+test('topology validation refuses conflated host counts, incomplete declarations and malformed modeled identities', () => {
+  const source = createDemoTopology({runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS,
+    selection: SOURCE_SELECTION, hostId: 'physical-host-1'}).topology;
+  for (const [label, alter] of [
+    ['wrong process count', value => { value.processCount = 2; }],
+    ['wrong replication count', value => { value.configuredReplicationFactor = 1; }],
+    ['modeled count substituted for physical count', value => { value.physicalHostCount = 3; }],
+    ['physical count substituted for formation count', value => { value.declaredHostCount = 1; }],
+    ['missing physical identity', value => { delete value.physicalHostId; }],
+    ['empty physical identity', value => { value.physicalHostId = ''; }],
+    ['wrong profile', value => { value.profile = 'three-physical-hosts'; }],
+    ['missing profile', value => { delete value.profile; }],
+    ['legacy ambiguous host count', value => { value.hostCount = 1; }],
+    ['duplicate modeled identities', value => { value.modeledHostIds[1] = value.modeledHostIds[0]; }],
+    ['physical identity substituted for modeled identity', value => { value.modeledHostIds[0] = value.physicalHostId; }],
+    ['malformed modeled UUID', value => { value.modeledHostIds[0] = 'oe-local-research-not-a-uuid'; }],
+    ['missing modeled identity', value => { value.modeledHostIds.pop(); }],
+    ['sparse modeled identities', value => { delete value.modeledHostIds[1]; }],
+  ]) {
+    const value = structuredClone(source); alter(value);
+    assert.throws(() => copyDemoTopology(value), undefined, label);
+  }
+  for (const value of [null, [], Object.create(source), {processCount: 3},
+    {processCount: 3, configuredReplicationFactor: 3, hostId: 'legacy'}]) {
+    assert.throws(() => copyDemoTopology(value));
+  }
+});
+
+test('topology validation refuses accessor-backed declarations without invoking private getters', () => {
+  const source = createDemoTopology({runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS,
+    selection: SOURCE_SELECTION, hostId: 'physical-host-1'}).topology;
+  for (const field of ['physicalHostId', 'modeledHostIds', 'modeled identity']) {
+    const value = structuredClone(source); let reads = 0;
+    const getter = {get() { reads++; return 'private-value'; }};
+    if (field === 'modeled identity') Object.defineProperty(value.modeledHostIds, '0', getter);
+    else Object.defineProperty(value, field, getter);
+    assert.throws(() => copyDemoTopology(value));
+    assert.equal(reads, 0, `${field} was inspected as plain data`);
   }
 });
 
@@ -103,7 +191,7 @@ test('child launch options exclude ambient cluster, loader, test and locale over
     NODE_PATH: '/other/packages', NODE_TEST_CONTEXT: 'child-v8', NODE_ID: 'foreign', NODE_HOST_ID: 'foreign-host',
     SEED_NODE_ADDRESS: 'foreign:123', DATA_DIR: '/existing', LAGRANGE_BACKEND: 'mock',
     REST_API_PORT: '123', ADMIN_WS_PORT: '124', TRANSPORT_WS_PORT: '125'};
-  const nodes = createDemoTopology({runDirectory: '/fresh', ports: PORTS, nodeIds: IDS});
+  const {nodes} = createDemoTopology({runDirectory: '/fresh', ports: PORTS, nodeIds: IDS});
   const options = demoNodeProcessOptions(env, nodes[0]);
   assert.deepEqual(options, {cwd: '/fresh/node-0', execArgv: [], env: {
     PATH: '/bin', HOME: '/home/demo', TMPDIR: '/tmp', LANG: 'sv_SE.UTF-8', LC_NUMERIC: 'C',

@@ -1,10 +1,12 @@
 # Native cluster acceptance
 
-**Current status:** the source-development trial selects
+**Current status:** the source-development local research trial selects
 [the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
-`22b502ad`, selected on 2026-11-29, and awaits exact-head live acceptance.
-The selection is fixed to the source measured in the upstream warm GCP
-comparison. It is distinct from the prior PR #240 and main snapshots.
+`22b502ad`, selected on 2026-11-29, with three modeled host identities on one
+physical machine, and awaits exact-head live acceptance. The selection is fixed
+to the source measured in the upstream warm GCP comparison. The earlier PR #115
+trial of this same source used a shared host identity, declared count one and
+the original 160-second startup bound; its failed result is preserved below.
 No successful source cluster navigation, authorization or unchanged-history
 result is claimed yet. The historical
 published-package lane remains blocked before image creation; Bead `llh`
@@ -53,17 +55,47 @@ compatible with the existing harness. Upstream changes do not establish a live
 Object Environment result; this fresh-directory proof still requires its own
 exact-source execution and does not cover retained restart.
 
-The local declaration is one actual host, three processes and configured
-replication count three. Every node uses the same explicit host identity.
-Only the seed declares `formation.declaredHostCount: 1`. Distinct process UUIDs
-do not create physical failure domains. This proof does not establish an
-achieved three-voter target, three-host RF3 or host-failure tolerance.
+The source configuration now follows the upstream
+[`lab-single-host` research recipe at `82d82582`](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/test/distributed/harness/real-product-deployer-lagrange.js):
+one physical machine, three processes with distinct modeled host identities,
+and `formation.declaredHostCount: 3` only on the seed. Its
+[stage-one findings, section 10](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/solve/quests/scenario-a-research-substrate-ladder/evidence/stage1-findings.md)
+record the earlier shared-host/count-one spread failure and the explicit
+research exception adopting synthetic host identities. That upstream failure
+used an older candidate; it is applicability evidence for the documented
+recipe, not a causal proof about `22b502ad`.
+
+OE applies these topology semantics through its existing public embedded
+runtime, sequential startup and loopback advertised addresses. `--host-id`
+continues to name the actual machine, retained as `physicalHostId`. Each source
+node receives `oe-local-research-<node UUID>` as both its configured `hostId` and
+its child environment's `NODE_HOST_ID`; joiners make no formation declaration.
+The source topology declaration carries `profile: 'local-research'`,
+`physicalHostCount: 1`, `physicalHostId`, `declaredHostCount: 3`, the three
+`modeledHostIds`, `processCount: 3` and `configuredReplicationFactor: 3`.
+
+The applicability correction changes the deployment experiment and its
+prospective bounds. The old shared-host/count-one trials remain failed under
+their original conditions; they do not establish that the documented local
+research configuration cannot start. Physical host count and modeled host count
+remain separate in new session receipts and exported evidence. Synthetic identities do not create
+physical failure domains, and this proof does not establish physical three-host
+RF3 or host-failure tolerance. Configured replica counts alone do not prove an
+achieved voter target.
 
 ## One runtime and acceptance interaction
 
 The [shared launch session](../../examples/native-cluster/launch.js) owns
 prerequisite admission, private run/credential/configuration allocation, nine
-listener reservations, topology and worker factories.
+listener reservations, topology and worker factories. Its
+[`demo-config.js`](../../examples/native-cluster/demo-config.js) delegate produces
+one record containing the nodes, topology declaration and selected startup
+budget. The launcher consumes that record for worker configuration and
+provenance; the exporter reuses the configuration owner's bounded topology copy
+validation. The pure
+[`demo-limits.js`](../../examples/native-cluster/demo-limits.js) delegate supplies
+the fixed source bounds and cleanup reserve to the launcher and acceptance
+consumers.
 [`runDemoCohort`](../../examples/native-cluster/demo-cohort.js) owns the single
 startup/use/teardown sequence. The interactive command and
 [`run-source.js`](../../test/native-cluster/run-source.js) both use it; the
@@ -128,19 +160,33 @@ no Node process and owns no runtime/bootstrap or grant policy.
 
 | Boundary | Bound |
 | --- | --- |
-| Cohort startup through the actual mapped CLI | One 160-second deadline |
+| Source cohort startup through the actual mapped CLI | One 600-second deadline |
+| Baseline snapshot and independent evidence read | At most 30 seconds within that startup deadline |
+| Unauthenticated read refusal | At most 10 seconds within that startup deadline |
 | CLI mapped-window wait | At most 20 seconds within that startup deadline |
 | GTK actions to revocation request | At most 80 seconds |
 | Private revocation acknowledgement | At most 5 seconds |
 | Remaining action/exit proof | At most 40 seconds |
 | Independent after-snapshot | At most 30 seconds |
-| Full source acceptance, including cleanup | 500 seconds; semantic cancellation by 485 seconds |
+| Full source acceptance, including cleanup | 900 seconds; semantic cancellation by 885 seconds |
 | Demo process closure | Existing 12-second guardian allowance and 15-second parent ceiling |
+| Source CI proof step / whole job | 18 minutes / 30 minutes |
 
-Every stage is capped by the remaining overall budget. A later run must not
-increase a bound or reinterpret timeout as readiness to obtain acceptance.
-The interactive demo has the same startup bound and no interactive lifetime
-timeout.
+These prospective source bounds were chosen before the new local research
+trial, following the applicability correction. They provide a fixed allowance
+for formation, image installation and actual CLI startup on a shared runner;
+they are not an upstream readiness measurement or a promise of success. The
+overall acceptance clock starts before admission/allocation, so a full
+600-second cohort startup leaves less than the nominal 285 seconds of semantic
+work before the cleanup reserve. Every stage is capped by the remaining overall
+budget and retains its shorter operation limit. The harness never renews a
+deadline or treats a timeout as readiness. A persistent canonical hold requires
+a new bounded diagnosis, not an automatic budget increase.
+
+The interactive source demo uses the same 600-second startup bound and has no
+interactive lifetime timeout. Historical source comparisons retain their
+original 160-second startup and 500-second overall bounds. The separately
+invoked published-package method also retains those original bounds.
 
 Private snapshot/revoke commands are seed-only and available only after graph
 installation. The deployment remains the content/authority owner. The evidence
@@ -157,8 +203,12 @@ sequence and provenance checks succeed. Snapshots contain the generated
 demonstration graph/history. Credentials, configuration, raw process logs and
 the private run directory are excluded. A failure export records the admitted
 identity, topology, stages and bounded failure information without inventing a
-successful later phase. The cohort retains one bounded startup-observation
-record: membership-attempt count and latest validated rows, plus readiness-attempt
+successful later phase. Its manifest records the `local-research` profile,
+physical and modeled topology separately, and numeric source bounds; the final
+source-success receipt also records those bounds. A malformed topology
+declaration fails export while preserving an existing startup failure. The
+cohort retains one bounded startup-observation record: membership-attempt count
+and latest validated rows, plus readiness-attempt
 count, `firstReadiness` and `lastReadiness`. Both readiness observations are
 `null` until a validated probe completes. Each completed observation is a
 detached immutable `{round, elapsedMs, ready, details}` record. The first is
@@ -266,8 +316,9 @@ retains this failed source result.
 [Ordinary CI 46122002412](https://github.com/psvensson/lagrange-object-environment/actions/runs/46122002412)
 passed 668 Node tests, 18 browser tests and the full configured native suite.
 Those checks do not establish live source acceptance or determine the current
-performance candidate's outcome. The current trial preserves the same topology,
-deadlines, public readiness gate and native acceptance requirements.
+local research trial's outcome. That historical main-source comparison preserved
+the earlier shared-host topology, deadlines, public readiness gate and native
+acceptance requirements.
 
 ### PR #240 comparison: 2026-11-29
 
@@ -302,6 +353,32 @@ PR #114 remains a completed failed comparison; it does not discharge source
 acceptance or establish a root cause. Its source omitted the combined
 transaction optimizations measured at `22b502ad`, so this historical trial also
 does not determine the current candidate's outcome.
+
+### Measured-candidate comparison: 2026-11-29
+
+[OE PR #115](https://github.com/psvensson/lagrange-object-environment/pull/115)
+head `0017c7c1c2bbb0c759301f60bc74689bfd85a0bb` tested the measured candidate
+`22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`, manifest `0.4.2`, with Images
+`dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`. This trial retained the shared
+physical host identity, seed `declaredHostCount: 1` and 160-second startup gate.
+[Source run 46250813591](https://github.com/psvensson/lagrange-object-environment/actions/runs/46250813591)
+failed before graph installation or native launch.
+
+The first retained seed readiness result was round 1 at 13782 ms with
+`ready: false`; the latest was round 559 at 159921 ms, also `ready: false`.
+Latest completed membership was round 560 at 160000 ms, with all three expected
+nodes active and `complete: true`. The original deadline ended the run without
+a round-560 readiness result. The retained public diagnostics included
+`PRIORITY_CONTROL_PLANE_RECOVERY_PENDING` and `priority_partitions_not_spread`.
+These are bounded first/latest observations on the cohort clock, not a record
+of every poll or proof of uninterrupted recovery progress or stagnation.
+
+Artifact `15305464880`, SHA-256
+`b1989897f4b45a97fd8576e42e18f100e5de7d57bb7a28c46d6a13239cd4566a`,
+preserves that failed source result. The new local research experiment keeps
+the same runtime and Images pins but changes the declared topology and fixes
+new prospective bounds. It has its own acceptance obligation; it cannot turn
+this historical failure into a pass or establish physical three-host resilience.
 
 ## Preserved published-package method
 

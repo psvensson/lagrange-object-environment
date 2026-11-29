@@ -4,6 +4,7 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {PUBLISHED_PACKAGE, SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
+import {SOURCE_DEVELOPMENT_BOUNDS} from '../examples/native-cluster/demo-limits.js';
 
 // CI configuration as EXECUTABLE POLICY for the browser proof lane (Bead vbe),
 // in the shape hosts/linux/tests/portable_images_artifact.rs already uses for
@@ -66,14 +67,16 @@ test('ci policy: source native acceptance always runs on PR/main with exact sour
   assert(workflow.some(line => line.includes('--locked --bin lagrange-host-linux')));
   const proof = windowOf(workflow, line => line.includes('- name: Native source executable and GTK acceptance'),
     /^      - /, 'source native proof');
-  exactlyOneTimeout(proof, 8, 'source native proof', 10);
+  const proofMinutes = exactlyOneTimeout(proof, 8, 'source native proof', 18);
+  assert.ok(proofMinutes * 60_000 > SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs,
+    'the CI proof backstop must exceed the hard source acceptance ceiling');
   assert(proof.some(line => line.includes('node test/native-cluster/run-source.js')));
   assert(proof.includes('          OE_SOURCE_EVIDENCE_DIR: ${{ runner.temp }}/native-source-evidence'));
   for (const argument of ['--lagrange-checkout', '--images-checkout', '--native-binary']) {
     assert(proof.some(line => line.includes(argument)), `the proof explicitly supplies ${argument}`);
   }
   assert(proof.some(line => line.includes('--host-id "$(hostname)"')),
-    'all local processes use the actual runner host identity');
+    'physical-host provenance names the actual runner independently of modeled runtime identities');
 });
 
 test('ci policy: published acceptance is explicitly manual and retains the original locked identity and real failure behavior', () => {

@@ -8,6 +8,8 @@ import {isAbsolute, join, resolve} from 'node:path';
 import {createDemoSnapshotReader} from '../../examples/native-cluster/demo-snapshot-evidence.js';
 import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-selection.js';
 import {copyDemoReadinessDetails} from '../../examples/native-cluster/demo-readiness-details.js';
+import {copyDemoTopology} from '../../examples/native-cluster/demo-config.js';
+import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
 
 const DIAGNOSTIC_PHASES = ['initialization', 'operation', 'protocol', 'cleanup'];
 function observationFields(value, names) {
@@ -34,7 +36,8 @@ function projectStartupObservation(value) {
   const roundAndTime = (record) => {
     assert(Number.isSafeInteger(record.round) && record.round >= 1 &&
       record.round <= result.membershipAttempts, 'Invalid startup observation round');
-    assert(Number.isSafeInteger(record.elapsedMs) && record.elapsedMs >= 0 && record.elapsedMs <= 500_000,
+    assert(Number.isSafeInteger(record.elapsedMs) && record.elapsedMs >= 0 &&
+      record.elapsedMs <= SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs,
       'Invalid startup observation elapsed time');
   };
   if (result.lastMembership !== null) {
@@ -155,6 +158,16 @@ export async function exportSourceEvidence({directory, runDirectory, selection, 
   let startupObservation = null;
   try { startupObservation = projectStartupObservation(provenance?.startupObservation); }
   catch (error) { errors.push(error); }
+  let topology = null;
+  try {
+    const declaredTopology = provenance?.topology;
+    if (declaredTopology !== undefined && declaredTopology !== null) {
+      const copied = copyDemoTopology(declaredTopology);
+      if (identity?.kind === 'source-development') assert.equal(copied.profile, 'local-research',
+        'Source evidence requires the local research topology declaration');
+      topology = copied;
+    }
+  } catch (error) { errors.push(error); }
   const diagnostics = runDirectory ? await readDiagnostics(runDirectory) : {output: [], errors: []};
   errors.push(...diagnostics.errors);
   files.push(['diagnostics.json', JSON.stringify(diagnostics.output, null, 2)]);
@@ -181,12 +194,9 @@ export async function exportSourceEvidence({directory, runDirectory, selection, 
     try { await writeFile(join(directory, name), bytes, {flag: 'wx', mode: 0o600}); }
     catch (error) { errors.push(error); }
   }
-  const topology = provenance?.topology;
   const manifest = {protocol: 'oe-native-source-evidence/v1',
     outcome: failure || errors.length ? 'failed' : 'pending', runtimeSelection: identity,
-    topology: topology ? {processCount: topology.processCount,
-      configuredReplicationFactor: topology.configuredReplicationFactor,
-      ...(topology.hostCount === undefined ? {} : {hostCount: topology.hostCount, hostId: topology.hostId})} : null,
+    topology, bounds: {...SOURCE_DEVELOPMENT_BOUNDS},
     startupObservation,
     phases: phases.map(({stage, elapsedMs}) => ({stage: sanitized(stage), elapsedMs})),
     durationMs, failureStage: failure ? sanitized(failureStage) : null,

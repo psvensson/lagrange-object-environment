@@ -7,6 +7,7 @@ import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
 import {parseDemoArguments} from '../../examples/native-cluster/demo-config.js';
+import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
 import {runNativeDemoSession} from '../../examples/native-cluster/launch.js';
 import {createNativeAcceptance} from './native-acceptance.js';
 import {exportSourceEvidence, finalizeSourceEvidence, sourceFailureRecords} from './source-evidence.js';
@@ -18,16 +19,17 @@ export async function main(args = process.argv.slice(2)) {
   const options = parseDemoArguments(demoArgs);
   assert(options.lagrangeCheckout && !options.help, 'Source acceptance requires --lagrange-checkout');
   const started = performance.now();
-  const deadline = started + 500_000;
+  const deadline = started + SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs;
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error('Source acceptance interrupted'));
   const terminate = () => controller.abort(new Error('Source acceptance terminated'));
   process.once('SIGINT', interrupt); process.once('SIGTERM', terminate);
-  const abort = setTimeout(() => controller.abort(new Error('Source acceptance semantic deadline')), 485_000);
+  const abort = setTimeout(() => controller.abort(new Error('Source acceptance semantic deadline')),
+    SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs);
   const ceiling = setTimeout(() => {
-    process.stderr.write('Native source acceptance reached its 500s failure ceiling.\n');
+    process.stderr.write(`Native source acceptance reached its ${SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs / 1000}s failure ceiling.\n`);
     process.exit(1);
-  }, 500_000);
+  }, SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs);
   const phases = [];
   const context = {};
   let receipt, primary, exported, failureStage = 'runtime admission';
@@ -60,7 +62,8 @@ export async function main(args = process.argv.slice(2)) {
       });
       if (controller.signal.aborted) throw controller.signal.reason;
       receipt = {event: 'native-source-accepted', runtimeSelection: session.selection,
-        topology: session.provenance.topology, phases, directory: session.runDirectory,
+        topology: session.provenance.topology, bounds: SOURCE_DEVELOPMENT_BOUNDS,
+        phases, directory: session.runDirectory,
         durationMs: Math.round(performance.now() - started)};
       await writeFile(join(session.runDirectory, 'session-evidence.json'),
         JSON.stringify({...receipt, event: 'native-source-session-closed'}, null, 2),

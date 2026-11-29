@@ -8,6 +8,7 @@ import {startDemoProcess} from '../../examples/native-cluster/demo-process.js';
 import {createDemoSnapshotReader} from '../../examples/native-cluster/demo-snapshot-evidence.js';
 import {IMAGE, PROJECT} from '../../examples/native-cluster/deployment.js';
 import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-selection.js';
+import {DEMO_CLEANUP_MS} from '../../examples/native-cluster/demo-limits.js';
 import {ownedProcess} from './process-owner.js';
 
 const CLEAN = Object.freeze({code: 0, signal: null, killed: false, error: null});
@@ -78,7 +79,7 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
   const mapped = deferred(), finished = deferred(), failed = deferred();
   mapped.promise.catch(() => {}); failed.promise.catch(() => {});
   const controller = new AbortController();
-  const semanticDeadline = deadline - 15_000;
+  const semanticDeadline = deadline - DEMO_CLEANUP_MS;
   let cli, action, cliClosure, actionClosure, journey, shutdown;
   let firstFailure, stopping = false, semanticComplete = false, mappedReady = false, settled = false;
   let actionMayExit = false, actionStatus;

@@ -1,13 +1,16 @@
 # Isolated native viewer deployment
 
-**Current status:** the source-development trial selects
+**Current status:** the source-development local research trial selects
 [the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
-`22b502ad`, selected on 2026-11-29, and awaits exact-head live acceptance. Its
+`22b502ad`, selected on 2026-11-29, and awaits exact-head live acceptance with
+three modeled host identities on one physical machine. Its
 [retained warm GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
 identifies the measured source; it does not establish this local startup or
 native journey. No successful source cluster run is claimed yet. The previous
-PR #240 snapshot's failed startup trial remains preserved in
-[OE PR #114](https://github.com/psvensson/lagrange-object-environment/pull/114).
+PR #240 trial and this candidate's shared-host/count-one trial remain failed
+historical results in
+[OE PR #114](https://github.com/psvensson/lagrange-object-environment/pull/114) and
+[OE PR #115](https://github.com/psvensson/lagrange-object-environment/pull/115).
 The separately retained published-package proof remains blocked before image
 creation by the historical Lagrange startup defect.
 
@@ -62,12 +65,27 @@ npm run demo:native -- \
   --native-binary /absolute/path/to/lagrange-host-linux
 ```
 
-Use the actual machine name as `--host-id`. This launcher places all three
-processes on that one host, with the same host identity, distinct node UUIDs,
-nine listener ports and separate fresh data directories. Only the seed declares
-`formation.declaredHostCount: 1`. The configured message-group and partition
-replication counts remain three. This topology does not establish an achieved
-three-voter target, three-host spread or host-failure tolerance.
+Use the actual machine name as `--host-id`; it is retained as `physicalHostId`.
+The `local-research` profile places all three processes on that one physical
+host and assigns each runtime a distinct modeled host ID,
+`oe-local-research-<node UUID>`. Only the seed declares
+`formation.declaredHostCount: 3`; joiners make no formation declaration.
+Distinct node UUIDs, nine distinct listener ports, loopback advertised addresses
+and separate fresh data directories remain required. The configured message-group and partition
+replication counts remain three.
+
+This topology follows the upstream
+[`lab-single-host` recipe at `82d82582`](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/test/distributed/harness/real-product-deployer-lagrange.js).
+The associated
+[research findings](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/solve/quests/scenario-a-research-substrate-ladder/evidence/stage1-findings.md)
+record an earlier shared-host/count-one spread failure and the explicit research
+exception using three synthetic host identities. OE applies those topology
+semantics through its existing embedded runtime, sequential startup and
+loopback-addressed processes. The declaration reports `physicalHostCount: 1`,
+`declaredHostCount: 3` and the actual three `modeledHostIds` separately. This
+research configuration does not establish physical three-host spread or
+host-failure tolerance; configured replica counts do not prove an achieved
+voter target.
 
 The native executable needs a display. Build instructions are in
 [the Linux host README](../../hosts/linux/README.md). The launcher also requires
@@ -94,9 +112,13 @@ endpoint change but cannot prove uninterrupted progress or stagnation.
 
 The seed installs the real Images schema and demonstration graph once.
 Any refusal, including `FORMATION_PENDING` after a ready probe, fails the run
-without retrying the write. The original 160-second startup budget includes
-the actual native client's `native-viewer-ready` event after its window maps.
-The interactive session itself has no lifetime timeout.
+without retrying the write. The prospective 600-second source startup budget
+includes the actual native client's `native-viewer-ready` event after its window maps.
+The interactive session itself has no lifetime timeout. The configuration
+delegate produces the nodes, topology declaration and selected startup budget
+together; the launcher consumes that record for the interactive and acceptance
+paths. The pure [`demo-limits.js`](demo-limits.js) delegate supplies their fixed
+bounds.
 
 The first tour opens the Project, inspects `root`, follows its reference to
 `target`, exercises the restricted reference and Refresh. Remote editing,
@@ -126,11 +148,18 @@ obtain independent full before/after graph and history snapshots; their equality
 must hold after the read-only journey. These controls exist only on the parent's
 private IPC channel after installation.
 
-The complete acceptance is bounded to 500 seconds, with semantic work cancelled
-by 485 seconds to retain 15 seconds for cleanup. The startup budget stays
-160 seconds. A later source recheck, child-closure failure or credential-cleanup
-failure prevents the acceptance event. Mechanical tests and a mapped fixture
-window do not establish this live result.
+The complete source acceptance is bounded to 900 seconds, with semantic work
+cancelled by 885 seconds to retain 15 seconds for cleanup. Its 600-second startup
+budget covers worker startup, membership and seed readiness, image installation,
+the baseline snapshot, unauthenticated refusal and actual mapped CLI. Each
+operation retains its existing shorter cap and the overall remaining budget.
+These are prospective limits for this local research experiment, fixed before
+the run; the harness never extends them in response to a slow or failed stage.
+The CI proof step has an 18-minute outer ceiling. A later source recheck,
+child-closure failure or credential-cleanup failure prevents the acceptance
+event. Mechanical tests and a mapped fixture window do not establish this live
+result. Earlier shared-host source trials and the separate historical package
+method retain their original 160-second startup and 500-second overall bounds.
 
 ## Process and evidence lifetime
 
@@ -149,9 +178,10 @@ its existing start/stop policy. A forwarding observer preserves delegated stop
 failures even when a later idempotent stop succeeds.
 
 Node environment values come from the generated topology. Ambient cluster and
-Node loader/test settings are excluded; source nodes receive the shared
-`NODE_HOST_ID`, and joiners receive the explicit seed address. The pinned
-bootstrap REST listener binds all interfaces; local advertised addresses do not
+Node loader/test settings are excluded; each source node receives its own modeled
+`NODE_HOST_ID`, matching its runtime configuration, and joiners receive the
+explicit seed address. The pinned bootstrap REST listener binds all interfaces;
+local advertised addresses do not
 establish loopback-only binding for every Lagrange listener. The application
 read service has its separate loopback HTTP policy.
 
@@ -166,9 +196,12 @@ CI evidence export is opt-in through `OE_SOURCE_EVIDENCE_DIR` and uses a narrow
 allowlist: sanitized `manifest.json`, `diagnostics.json`, `receipts.json`, and
 the two generated-graph snapshots only after independent validation. Credentials,
 worker configuration, raw logs and the entire private run directory are excluded.
-The manifest includes the bounded first/latest readiness details through the
-same field catalog used by the probe; missing or malformed optional fields are
-`null`, and truncated reason arrays are explicitly marked.
+The manifest records the `local-research` profile, separate physical and modeled
+topology, and numeric source bounds. The exporter copies and validates the
+configuration owner's topology declaration. It includes bounded first/latest
+readiness details through the same field catalog used by the probe; missing or
+malformed optional fields are `null`, and truncated reason arrays are explicitly
+marked.
 See [the acceptance contract](../../docs/architecture/native-cluster-acceptance.md)
 for the diagnostic schema, proof limits and historical failures.
 

@@ -29,12 +29,18 @@ native transport/window proofs.
 The [local source-development launcher](examples/native-cluster/README.md)
 explicitly selects the [measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
 `22b502ad` (manifest version `0.4.2`, selected on 2026-11-29) with Images
-`dc4266c` and starts three processes on one declared physical host. The upstream
-warm-workload measurements identify this exact candidate; its Object Environment
-startup and live acceptance remain unestablished. The launcher retains bounded
-public readiness reasons and progress from the first and latest completed
-probes. The prior PR #240 trial remains recorded as a failed startup comparison.
-The automatic PR/main
+`dc4266c`. Its local research configuration runs three processes on one physical
+host, assigns three distinct modeled host identities and declares a host count
+of three on the seed, following the
+[documented upstream research recipe](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/test/distributed/harness/real-product-deployer-lagrange.js).
+Provenance reports physical and modeled topology separately; this configuration
+does not establish physical three-host resilience. Exact-head live acceptance
+remains pending under prospective bounds of 600 seconds through the actual
+mapped CLI and 900 seconds overall, with semantic cancellation at 885 seconds.
+The launcher retains the canonical seed `/readyz` gate and bounded first/latest
+public readiness observations. Earlier failed trials, including this candidate's
+shared-host/count-one trial in PR #115, retain their original topology and
+160-second startup bound. The automatic PR/main
 source gate and the separately invoked published-package
 proof have distinct identities. The historical `lagrange-server@0.4.0` startup
 failure remains open in `llh`; see [the acceptance contract](docs/architecture/native-cluster-acceptance.md).

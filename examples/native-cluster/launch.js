@@ -12,6 +12,7 @@ import {parseDemoArguments, verifyDemoPrerequisites, createDemoTopology,
 import {startDemoProcess} from './demo-process.js';
 import {runDemoCohort} from './demo-cohort.js';
 import {probeDemoReadiness} from './demo-readiness.js';
+import {DEMO_CLEANUP_MS} from './demo-limits.js';
 import {verifyDemoGuardian} from './demo-guardian.js';
 import {IMAGE, PROJECT} from './deployment.js';
 
@@ -22,7 +23,8 @@ Starts three isolated local Lagrange processes, installs a demonstration image,
 and opens the native Project/inspector. Requires the admitted clean Images
 checkout, a compiled native executable, a display, and /usr/bin/python3 with
 Linux subreaper support. Explicit --lagrange-checkout selects the pinned source
-revision on one actual host; otherwise the locked published package is used.
+revision with three modeled host identities on one actual host; --host-id names
+that physical machine. Otherwise the locked published package is used.
 Each run gets a new private directory; existing data is never replaced.
 Closing the window or pressing Ctrl-C stops the owned process groups.
 The current published 0.4.0 startup defect still blocks package acceptance.
@@ -56,19 +58,19 @@ function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile,
 // and the two private seed controls; no worker or raw runtime escapes.
 export async function runNativeDemoSession(options, {signal = new AbortController().signal,
   createNativeClient = defaultNativeClient, onStage = (stage) => process.stdout.write(stage + '\n'),
-  acceptanceDeadline} = {}) {
+  acceptanceDeadline, verifyPrerequisites = verifyDemoPrerequisites, runCohort = runDemoCohort} = {}) {
   if (process.platform !== 'linux') throw new Error('This demo requires the native Linux host');
   const started = performance.now();
   let credentialFile, shutdownCeiling, primary, runDirectory, provenance, selection;
   const guard = () => {
     if (signal.aborted) throw signal.reason ?? new Error('Demo interrupted');
-    if (acceptanceDeadline !== undefined && performance.now() >= acceptanceDeadline - 15_000) {
+    if (acceptanceDeadline !== undefined && performance.now() >= acceptanceDeadline - DEMO_CLEANUP_MS) {
       throw new Error('Native acceptance semantic deadline');
     }
   };
   try {
     guard();
-    const prerequisites = await verifyDemoPrerequisites(options); guard();
+    const prerequisites = await verifyPrerequisites(options); guard();
     selection = prerequisites.selection;
     onStage('Runtime prerequisites admitted', {selection}); guard();
     await verifyDemoGuardian(); guard();
@@ -79,7 +81,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     const evidenceDirectory = join(runDirectory, 'evidence');
     await mkdir(evidenceDirectory, {mode: 0o700}); guard();
     const ports = await reservePorts(); guard();
-    const nodes = createDemoTopology({runDirectory, ports, selection, hostId: prerequisites.hostId,
+    const {nodes, topology, startupMs} = createDemoTopology({runDirectory, ports, selection, hostId: prerequisites.hostId,
       nodeIds: Array.from({length: 3}, () => randomUUID())});
     credentialFile = join(runDirectory, 'credential');
     await writeFile(credentialFile, randomBytes(32).toString('hex') + '\n', {flag: 'wx', mode: 0o600});
@@ -98,8 +100,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     provenance = {runtimeSelection: selection, imagesRevision: prerequisites.imagesRevision,
       lagrangeVersion: prerequisites.lagrangeVersion, lagrangeRevision: prerequisites.lagrangeRevision,
       nodeIds: nodes.map((node) => node.configuration.node.id), ports,
-      topology: {processCount: 3, configuredReplicationFactor: 3,
-        ...(selection.kind === 'source-development' ? {hostCount: 1, hostId: prerequisites.hostId} : {})},
+      topology,
       phases: []};
     await writeFile(join(runDirectory, 'provenance.json'), JSON.stringify(provenance, null, 2),
       {flag: 'wx', mode: 0o600}); guard();
@@ -115,14 +116,14 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
         return seedOwner.request('revoke', deadline);
       },
     });
-    await runDemoCohort({nodes, signal,
+    await runCohort({nodes, startupMs, signal,
       ...(selection.kind === 'source-development' ? {probeReadiness: probeDemoReadiness} : {}),
       onStage(stage, details) {
         provenance.phases.push({stage, elapsedMs: Math.round(performance.now() - started)});
         if (stage === 'Stopping the demo processes') {
           provenance.startupObservation = details.startupObservation;
-          const allowance = acceptanceDeadline === undefined ? 15_000
-            : Math.min(15_000, Math.max(0, acceptanceDeadline - performance.now()));
+          const allowance = acceptanceDeadline === undefined ? DEMO_CLEANUP_MS
+            : Math.min(DEMO_CLEANUP_MS, Math.max(0, acceptanceDeadline - performance.now()));
           shutdownCeiling = setTimeout(() => {
             process.stderr.write('Demo shutdown exceeded its process ceiling.\n'); process.exit(1);
           }, allowance);
@@ -150,7 +151,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       // A successful exact-source receipt must still describe the admitted
       // checkouts after the complete journey, including concurrent changes.
       onStage('Rechecking admitted source identities', {runDirectory, selection, provenance}); guard();
-      const after = await verifyDemoPrerequisites(options); guard();
+      const after = await verifyPrerequisites(options); guard();
       assert.deepEqual(after.selection, selection, 'Runtime selection changed during the native session');
       assert.equal(after.imagesRevision, prerequisites.imagesRevision, 'Images identity changed during the native session');
     }

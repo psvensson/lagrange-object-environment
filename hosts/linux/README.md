@@ -48,9 +48,13 @@ explicit `--lagrange-checkout` and `--host-id`. It selects Lagrange
 ([measured performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
 selected on 2026-11-29, manifest version `0.4.2`) and Images
 `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`, starts three separate processes on
-one actual host, observes the seed's public readiness and attempts graph
-installation once. Configured replication count three does not establish an
-achieved three-host voter or resilience result.
+one physical host, and follows the documented local research topology with
+three distinct modeled host identities and a seed-only declared host count of
+three. The launcher retains `--host-id` as physical-machine provenance, observes
+the seed's canonical public `/readyz` verdict and attempts graph installation
+once. Evidence distinguishes the one physical host from the three modeled
+identities. Configured replication count three does not establish an achieved
+voter target or physical three-host resilience.
 
 This exact source selection awaits live acceptance. The upstream warm-workload
 result does not establish this startup or native journey. Bounded public
@@ -58,8 +62,11 @@ readiness details from the first and latest completed probes accompany the
 unchanged serving gate. Its automatic
 PR/main gate requires the actual mapped CLI window, GTK navigation,
 denial, revocation, independent unchanged history and complete cleanup within
-the retained 160-second startup and 500-second acceptance bounds. The viewer's
-controlled-service proofs do not establish that live result.
+prospective bounds of 600 seconds through mapped CLI startup and 900 seconds
+overall. Semantic work is cancelled by 885 seconds, reserving 15 seconds for
+cleanup. Earlier shared-host/count-one source trials remain failed historical
+results under their original 160-second startup and 500-second overall bounds.
+The viewer's controlled-service proofs do not establish the new live result.
 
 The separately invoked manual published-package proof retains locked
 `lagrange-server@0.4.0` and Images `caf72f2`; its build-provenance defect still

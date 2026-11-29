@@ -1,5 +1,6 @@
 import {performance} from 'node:perf_hooks';
 import {copyDemoReadinessDetails} from './demo-readiness-details.js';
+import {DEMO_STARTUP_MS} from './demo-limits.js';
 
 export function exactDemoMembership(rows, expected) {
   if (!Array.isArray(rows) || rows.length > 3) throw new Error('Unexpected cluster membership');
@@ -14,7 +15,7 @@ export function exactDemoMembership(rows, expected) {
 }
 
 export async function runDemoCohort({nodes, startWorker, startNative, signal,
-  probeReadiness = null, startupMs = 160_000, pollMs = 250,
+  probeReadiness = null, startupMs = DEMO_STARTUP_MS, pollMs = 250,
   onStage = () => {}, onCleanupFailure = () => {}}) {
   const started = performance.now();
   const deadline = started + startupMs;

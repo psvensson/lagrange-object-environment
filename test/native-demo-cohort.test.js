@@ -18,7 +18,7 @@ const IDS = ['a0000000-0000-4000-8000-000000000000', 'b0000000-0000-4000-8000-00
 async function fixture(t, {mode = 'normal', nativeMode = 'close', startupMs = 2000} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'oe-demo-cohort-'));
   const events = join(root, 'events'); await writeFile(events, '');
-  const nodes = createDemoTopology({runDirectory: root, nodeIds: IDS,
+  const {nodes} = createDemoTopology({runDirectory: root, nodeIds: IDS,
     ports: [18000, 18001, 18002, 18003, 18004, 18005, 18006, 18007, 18008]});
   const owners = [], stages = [], failures = [], cleanup = [];
   const controller = new AbortController();

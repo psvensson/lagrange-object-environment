@@ -68,13 +68,14 @@ jobs:
             writeFileSync("/tmp/native-source-test-path", binaries[0].executable);
           '
       - name: Native source executable and GTK acceptance
-        timeout-minutes: 10
+        timeout-minutes: 18
         working-directory: lagrange-object-environment
         env:
           OE_SOURCE_EVIDENCE_DIR: ${{ runner.temp }}/native-source-evidence
-        # One real host, three guarded runtime processes, and the ordinary
-        # launcher/cohort. Source success does not accept the published package.
-        # Startup remains 160s including the mapped CLI; total proof is 500s.
+        # Local research: one physical host, three explicitly modeled host IDs
+        # and guarded processes. The actual hostname is recorded separately.
+        # Fixed source startup600s includes mapped CLI; total900s reserves15s
+        # for closure. Source success does not accept the published package.
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-source.js \
             "$(cat /tmp/native-source-test-path)" \

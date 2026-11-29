@@ -7,6 +7,7 @@ import {constants} from 'node:fs';
 import {isAbsolute, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {admitRuntimeSelection, SOURCE_DEVELOPMENT, validateRuntimeSelection} from './runtime-selection.js';
+import {DEMO_STARTUP_MS, SOURCE_DEVELOPMENT_BOUNDS} from './demo-limits.js';
 
 const execute = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -64,6 +65,50 @@ export function demoNodeProcessOptions(environment, {configuration}) {
   return {cwd, env, execArgv: []};
 }
 
+// The configuration owner also owns the bounded declaration copied into
+// evidence. Neither the launcher nor exporter reconstructs a host policy.
+export function copyDemoTopology(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    throw new TypeError('Invalid demo topology declaration');
+  }
+  const fields = Object.getOwnPropertyDescriptors(value);
+  const names = ['processCount', 'configuredReplicationFactor'];
+  const source = Object.hasOwn(fields, 'profile');
+  if (source) names.push('profile', 'physicalHostCount', 'physicalHostId', 'declaredHostCount', 'modeledHostIds');
+  if (Reflect.ownKeys(value).length !== names.length || names.some((name) =>
+    !Object.hasOwn(fields[name] ?? {}, 'value') || fields[name].enumerable !== true)) {
+    throw new TypeError('Demo topology requires its exact plain fields');
+  }
+  if (fields.processCount.value !== 3 || fields.configuredReplicationFactor.value !== 3) {
+    throw new TypeError('Demo topology requires three processes and configured replicas');
+  }
+  const declaration = {processCount: 3, configuredReplicationFactor: 3};
+  if (source) {
+    if (fields.profile.value !== 'local-research' || fields.physicalHostCount.value !== 1 ||
+        fields.declaredHostCount.value !== 3) {
+      throw new TypeError('Local research requires one physical host and three modeled hosts');
+    }
+    const physicalHostId = sourceHostId(fields.physicalHostId.value);
+    const ids = fields.modeledHostIds.value;
+    if (!Array.isArray(ids) || ids.length !== 3) throw new TypeError('Three modeled host identities are required');
+    const modeledHostIds = [];
+    for (let index = 0; index < 3; index++) {
+      const field = Object.getOwnPropertyDescriptor(ids, String(index));
+      const id = field?.value;
+      if (!field || !Object.hasOwn(field, 'value') || typeof id !== 'string' ||
+          !id.startsWith('oe-local-research-') || !UUID.test(id.slice('oe-local-research-'.length))) {
+        throw new TypeError('Invalid modeled host identity');
+      }
+      modeledHostIds.push(id);
+    }
+    if (new Set(modeledHostIds).size !== 3) throw new TypeError('Modeled host identities must be distinct');
+    Object.assign(declaration, {profile: 'local-research', physicalHostCount: 1, physicalHostId,
+      declaredHostCount: 3, modeledHostIds: Object.freeze(modeledHostIds)});
+  }
+  return Object.freeze(declaration);
+}
+
 export function createDemoTopology({runDirectory, ports, nodeIds, selection, hostId}) {
   const source = selection === undefined ? false
     : validateRuntimeSelection(selection).kind === SOURCE_DEVELOPMENT.kind;
@@ -78,15 +123,15 @@ export function createDemoTopology({runDirectory, ports, nodeIds, selection, hos
     throw new TypeError('Three distinct node UUIDs are required');
   }
   const seedAddress = `127.0.0.1:${ports[0]}`;
-  return nodeIds.map((id, index) => ({
+  const nodes = nodeIds.map((id, index) => ({
     index, role: index === 0 ? 'seed' : 'joiner',
     configuration: {
       logging: {level: 'error', prettyPrint: false},
       node: {id, address: `127.0.0.1:${ports[index * 3]}`,
         restApiPort: ports[index * 3], wsPort: ports[index * 3 + 2],
-        ...(source ? {hostId} : {}),
+        ...(source ? {hostId: `oe-local-research-${id}`} : {}),
         seedNodeAddress: index === 0 ? '' : seedAddress},
-      ...(source && index === 0 ? {formation: {declaredHostCount: 1}} : {}),
+      ...(source && index === 0 ? {formation: {declaredHostCount: 3}} : {}),
       admin: {websocketPort: ports[index * 3 + 1]},
       transport: {wsHost: '127.0.0.1'},
       messageGroup: {replicaCount: 3}, partition: {defaultReplicaCount: 3},
@@ -94,6 +139,13 @@ export function createDemoTopology({runDirectory, ports, nodeIds, selection, hos
       worker: {maxThreads: 2, minThreads: 2},
     },
   }));
+  const topology = copyDemoTopology({processCount: nodes.length,
+    configuredReplicationFactor: nodes[0].configuration.messageGroup.replicaCount,
+    ...(source ? {profile: 'local-research', physicalHostCount: 1, physicalHostId: hostId,
+      declaredHostCount: nodes[0].configuration.formation.declaredHostCount,
+      modeledHostIds: nodes.map(({configuration}) => configuration.node.hostId)} : {})});
+  return Object.freeze({nodes, topology,
+    startupMs: source ? SOURCE_DEVELOPMENT_BOUNDS.startupMs : DEMO_STARTUP_MS});
 }
 
 async function inspectImagesCheckout(directory) {
