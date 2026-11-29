@@ -451,10 +451,10 @@ fn child_command(executable: &std::path::Path, mode: &str) -> Command {
     let mut command = Command::new(executable);
     command
         .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
-        // gtk4::init() calls setlocale(LC_ALL, ""); keep LC_NUMERIC=C so QuickJS
-        // strtod-backed JSON.parse does not treat ',' as a decimal separator on
-        // comma-decimal locales (e.g. sv_SE.UTF-8) when parsing wasm-module/v2
-        // (host-wide follow-up: Bead pon).
+        // This isolated libtest child bypasses executable main's process-locale
+        // bootstrap. Retain its test-only numeric guard for GTK + QuickJS JSON
+        // parsing; never add process-global locale mutation to a libtest worker.
+        // Direct executable enforcement is proven separately in native_viewer.
         .env("LC_NUMERIC", "C")
         .env(CHILD_ENV, mode);
     command

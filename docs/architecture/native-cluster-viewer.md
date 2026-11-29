@@ -7,6 +7,58 @@ The service deployment attaches to Images and owns authentication/grants; the
 native host never selects a Block, issues authority, provisions data or spawns a
 Node bridge.
 
+## Process locale and diagnosis
+
+The executable's synchronous `main` owns process-locale initialization before
+logging, Tokio construction, GTK, transport, or actor workers. It first selects
+the user's categories through `setlocale(LC_ALL, "")`, overrides only
+`LC_NUMERIC` to `C`, and calls GTK's pre-initialization
+[`disable_setlocale`](https://gtk-rs.org/gtk4-rs/stable/0.9/docs/gtk4/fn.disable_setlocale.html)
+API. GTK therefore cannot reset the numeric category when the viewer opens.
+Character handling, translated messages, dates, and other nonnumeric categories
+retain the user's environment selections, including per-category overrides.
+Unsupported locale selections fail explicitly before workers or GTK are created.
+No production code changes the process locale afterward.
+
+This ordering matters because the pinned QuickJS JSON number scanner uses libc
+`strtod` on the remaining input. A comma-decimal locale can corrupt the first
+element of `[0,1]` while preserving its length, and truncate dot-decimal fractions.
+Setting locale inside an async Tokio main body would already be too late: the
+runtime starts its workers before that body. The current bootstrap remains
+private to the existing binary; neither the actor nor a renderer decides locale
+policy. Library test harnesses that bypass executable main retain their own
+test-only environment guards.
+
+`lagrange-host-linux check-locale` is a fixed, no-argument support command for
+diagnosing a direct native launch. It uses the same process bootstrap, initializes
+the real GTK display, observes libc state, and evaluates numeric JSON through the
+ordinary JavaScript actor. It requires a display (Xvfb is sufficient), creates no
+viewer or read-service connection, and requires no credentials. It emits one JSON
+record with `protocol: "native-locale-check/v1"`:
+
+| Field | Observed value |
+| --- | --- |
+| `beforeGtk`, `afterGtk` | Effective `numeric`, `ctype`, `messages`, and `time` category names; `decimalPoint`; the localized `monday` name from libc. |
+| `json.array` | The actual result of `JSON.parse('[0,1]')`. |
+| `json.fractions` | The actual result of `JSON.parse('[1.5,-2.75,6.25e-2]')`. |
+
+The command reports observations rather than substituting expected numbers. GTK,
+evaluation, result-decoding, or shutdown failure exits nonzero; even an evaluation
+or decoding error drains and joins the actor before returning. This support mode
+adds no probe to the ordinary viewer and does not change its exact ready record.
+
+`native_viewer.rs` requires an installed, active `sv_SE.UTF-8` locale. Actual
+executable children prove both hostile `LC_ALL` precedence and preservation of a
+separate `LC_TIME=C` selection, compare the numeric results to Rust expectations,
+and require the same categories before and after GTK. The ordinary `view` child
+also selects a member under Swedish locale and must complete its Project/member
+reads, map the window, and exit cleanly. `host_runtime_structural_guard.rs` guards
+the synchronous first-statement bootstrap and its single owner, including controls
+that remove, delay, comment out, quote, or condition the call. CI generates the
+locale explicitly; an unavailable locale is a failure, never a skipped proof.
+
+## Viewer assembly
+
 `native_viewer/session.js` embeds the existing ImageReadConnection, remote
 ImageClientAdapter, registries, ProjectBrowser, ObjectNavigator, selection,
 EnvironmentShell and Compositor. The only Images entry is the pinned public

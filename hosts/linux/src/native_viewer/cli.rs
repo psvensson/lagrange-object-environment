@@ -1,4 +1,6 @@
 //! Standalone viewer entrypoint and process ceiling. No child process/Node bridge.
+//! The executable's synchronous main establishes the process locale before its
+//! executor exists; this entrypoint consumes that state and never changes it.
 use super::window::{Locator, Viewer};
 use crate::image_read_transport::{read_credential, ImageReadTransport};
 use gtk4::prelude::*;

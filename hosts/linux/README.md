@@ -1,8 +1,9 @@
 # hosts/linux — native Linux Component host (ADR 0013 L1)
 
-The existing `lagrange-host-linux` executable has two modes: `view` opens a
+The existing `lagrange-host-linux` executable provides `view`, which opens a
 read-only GTK Project/inspector connected to the authorized Images read service;
-its default mode retains the offscreen GLB portability proof. The viewer embeds
+`check-locale` diagnoses locale and embedded numeric JSON handling; its default
+mode retains the offscreen GLB portability proof. The viewer embeds
 the ordinary Environment modules in QuickJS and runs no Node/browser subprocess.
 It is a bounded integration client, not a production identity or deployment stack.
 
@@ -33,6 +34,21 @@ requests one initial member selection. Refresh rereads the Project and current
 selection. Failed refresh visibly disables stale panes until reconnection.
 Close, SIGINT and SIGTERM cancel network work and drain the session; incomplete
 shutdown exits with failure under an eight-second process ceiling.
+
+Direct launches preserve the user's nonnumeric locale categories and establish
+`LC_NUMERIC=C` before any application worker starts. GTK cannot reset it later.
+An unavailable locale requested by the environment fails explicitly at startup.
+To inspect the effective categories before/after GTK and actual numeric JSON
+results without a service or credentials, run:
+
+```sh
+LC_ALL=sv_SE.UTF-8 ./target/debug/lagrange-host-linux check-locale
+```
+
+This fixed, no-argument support command needs a display; use `xvfb-run -a` on a
+headless machine. It emits one `native-locale-check/v1` JSON report and closes its
+JavaScript actor before exiting. See [process locale and diagnosis](../../docs/architecture/native-cluster-viewer.md#process-locale-and-diagnosis)
+for the fields and proof limits.
 
 The service must already be running with its runtime, installed read binding,
 authentication and grants. The executable never provisions an image or infers
@@ -124,6 +140,21 @@ The Component binary and the GLB assets (`box.glb`, `box-big.glb`) are consumed
 **read-only** from `test/browser/`; they are never copied, rebuilt, or modified.
 
 ## Run
+
+The native executable regression requires a real Swedish UTF-8 locale so it can
+detect comma-decimal corruption and prove nonnumeric localization survives. On
+Debian/Ubuntu, install and generate it before running the native suite:
+
+```sh
+sudo apt-get install -y locales
+sudo localedef -i sv_SE -f UTF-8 sv_SE.UTF-8
+LC_ALL=sv_SE.UTF-8 locale decimal_point
+```
+
+The last command must print a comma. The test checks this itself and fails if the
+locale is missing; it does not silently substitute C or skip. Only the actual
+executable children select Swedish locale, so there is no process-global locale
+mutation in a Rust test worker.
 
 ```
 CARGO_BUILD_JOBS=1 nice -n 15 cargo test --locked --test l1_portability -- --test-threads=1
