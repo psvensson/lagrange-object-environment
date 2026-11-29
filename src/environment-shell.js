@@ -5,9 +5,10 @@
  * arranged in a split composition.
  *
  * OWNERSHIP (narrow, fenced): the shell owns THREE descriptor-local couplings:
- *  (1) "when the semantic selection changes, choose/update the inspector view's
- *      Presentation" (nothing else owns it: SelectionModel owns selection state;
- *      the Compositor owns views; neither couples them);
+ *  (1) "navigate an object and update the selected inspector Presentation",
+ *      including bounded transient Back/Forward and one ordered read/present
+ *      lane (SelectionModel owns selection; Compositor owns views; neither
+ *      couples these owners or keeps the shell's navigation history);
  *  (2) "route a renderer {kind:'edit-field', key, text} through ONE table of
  *      EDIT BINDINGS (keyed by logical viewId: a PURE consumer-owned field
  *      resolver + a consumer-owned transient-token supplier; the Compositor
@@ -26,13 +27,13 @@
  * The shell does NOT:
  *  - read the image directly (every read goes through ObjectNavigator.navigate,
  *    which owns the unauthorized-ref/unavailable-ref materialization);
- *  - own authority (threaded per-call, never stored);
+ *  - own authority (threaded per-call, never retained in a visit);
  *  - own presentation/command discovery (the registries, via ObjectNavigator);
  *  - own the composition tree, focus, or rendering.
  * It is a HEADLESS, renderer-independent core: it consumes ObjectNavigator /
  * SelectionModel / Compositor through their public APIs and never imports DOM.
- * The displayed inspector's versionToken is held as TRANSIENT concurrency state
- * (paired with each successful read->presentOn; never in any descriptor).
+ * The displayed inspector's versionToken is TRANSIENT concurrency state, paired
+ * with the exact live descriptor and full selected identity after read->present.
  *
  * THE SEMANTIC LOOP:
  *   known root ref
@@ -47,9 +48,32 @@
  */
 
 import {assertDataRepresentable} from './compositor.js';
+import {selectionKey} from './selection-model.js';
 
 const NAVIGATOR_VIEW_ID = 'navigator-view';
 const INSPECTOR_VIEW_ID = 'inspector-view';
+const HISTORY_LIMIT = 64;
+
+class UnsupportedNavigationTargetError extends TypeError {
+  constructor() {
+    super('Object navigation requires an ordinary object reference.');
+    this.name = 'UnsupportedNavigationTargetError';
+  }
+}
+
+// A visit is identity only. In particular, a pinned locator cannot silently
+// become a current read: historical navigation remains Bead eqq.
+function navigationRef(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new UnsupportedNavigationTargetError();
+  }
+  const {kind, objectId, imageId} = value;
+  if (kind !== 'ref' || typeof objectId !== 'string' || objectId.length === 0
+      || (imageId !== undefined && typeof imageId !== 'string')) {
+    throw new UnsupportedNavigationTargetError();
+  }
+  return Object.freeze({kind: 'ref', objectId, ...(imageId === undefined ? {} : {imageId})});
+}
 
 function resolveNavigatorItem(presentationDescriptor, key) {
   const references = presentationDescriptor?.parameters?.references;
@@ -91,20 +115,72 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
   // exactly those fields editable. The shell never duplicates the mutation map.
   const writable = Object.freeze([...writableSlots]);
 
-  // --- TRANSIENT concurrency state (NEVER Presentation/SemanticUi/durableIntent/
-  // Perspective data): the versionToken of the CURRENTLY-DISPLAYED inspector
-  // object, paired with the successful read -> presentOn transition. Replaced
-  // only after a successful reread/presentation; cleared when the inspected
-  // subject changes or becomes unreadable. Held here (the edit-binding owner),
-  // never stored on the navigator/compositor, and attached only to the transient
-  // dispatch context at edit time — never to a descriptor.
+  // All navigation/token state is transient. Visits contain only frozen refs;
+  // the one current receipt proves which descriptor the inspector admitted.
+  // Neither previous presentations nor authority/read bindings enter history.
+  let visits = [];
+  let cursor = -1;
+  let currentPresentation = null;
+  let inFlightPresentation = null;
   let inspectorVersionToken = null;
-  let inspectorTokenSubjectId = null;
-  // Pair (or clear) the transient token with a successful read -> present
-  // transition for the given object. A null token clears (unreadable/failure).
-  function pairInspectorToken(token, objectId) {
+  let inspectorTokenReceipt = null;
+  function pairInspectorToken(token, receipt) {
     inspectorVersionToken = token;
-    inspectorTokenSubjectId = objectId;
+    inspectorTokenReceipt = receipt;
+  }
+  function clearInspectorToken() {
+    pairInspectorToken(null, null);
+  }
+  function invalidateCurrentPresentation() {
+    if (inFlightPresentation) inFlightPresentation.invalidated = true;
+    currentPresentation = null;
+    visits = [];
+    cursor = -1;
+    clearInspectorToken();
+  }
+  function liveCurrentPresentation() {
+    const live = compositor.liveView(INSPECTOR_VIEW_ID);
+    const pending = inFlightPresentation;
+    if (pending) {
+      if (pending.invalidated || pending.signal?.aborted
+          || selectionKey(selectionModel.selectedSubject()) !== pending.key
+          || !live
+          || (live.presentationDescriptor !== pending.before && live.presentationDescriptor !== pending.descriptor)) {
+        invalidateCurrentPresentation();
+        return null;
+      }
+      // Compositor can publish this operation's descriptor before its Promise
+      // reaches our continuation. Keep the ledger, but publish no current
+      // receipt/token until the shell's guarded completion admits it.
+      if (live.presentationDescriptor === pending.descriptor) return null;
+    }
+    if (currentPresentation && live?.presentationDescriptor !== currentPresentation.descriptor) {
+      invalidateCurrentPresentation();
+    }
+    return currentPresentation;
+  }
+  function navigationState() {
+    const receipt = liveCurrentPresentation();
+    return Object.freeze({
+      current: receipt?.ref ?? null,
+      canBack: receipt !== null && cursor > 0,
+      canForward: receipt !== null && cursor < visits.length - 1,
+    });
+  }
+  function commitPresentation(ref, descriptor, token, previous, {mode, index} = {}) {
+    const key = selectionKey(ref);
+    if (mode === 'root' || previous === null || currentPresentation !== previous
+        || (mode === 'reread' && previous.key !== key)) {
+      visits = [ref];
+      cursor = 0;
+    } else if (mode === 'traverse') {
+      cursor = index;
+    } else if (mode === 'visit' && previous.key !== key) {
+      visits = [...visits.slice(0, cursor + 1), ref].slice(-HISTORY_LIMIT);
+      cursor = visits.length - 1;
+    }
+    currentPresentation = Object.freeze({ref, key, descriptor});
+    pairInspectorToken(token, currentPresentation);
   }
 
   // --- EDIT/OBSERVATION ORDERING BARRIER (the olm fix; single-owner) ---------
@@ -121,13 +197,12 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
   //   overlapping edits on the SAME object are EXPECTED to conflict on the
   //   second's CAS (correct optimistic concurrency) — the count protects the
   //   TOKEN PAIRING, it does NOT serialize edits.
-  // rereadLane: a serialized promise chain. BOTH the follow's reread and the
-  //   deferred drain enqueue onto it, so a follow reread can never interleave its
-  //   token pairing with a drain (or another reread) already in flight.
-  // deferredObservation: a ONE-SLOT marker {objectId} (the follow generator is
-  //   self-serializing, so at most one event is ever being processed). Set when an
-  //   invalidation arrives while an edit is in flight; drained on success-settle,
-  //   cleared on error-settle (the error arm's reread() is the recovery owner).
+  // rereadLane: the ONE inspector transition chain, including public navigation,
+  //   Refresh, follow reads and deferred drains. Internal helpers never enqueue.
+  // deferredObservation: ONE pending follow read with its original ref/full key,
+  //   authority, readBlockId and abort signal. A settling edit must not lend its
+  //   context to that read. Error-settlement leaves recovery to the edit's own
+  //   explicit reread callback, which is invoked outside this lane.
   let editInFlight = 0;
   let rereadLane = Promise.resolve();
   let deferredObservation = null;
@@ -138,74 +213,139 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     return run;
   }
 
-  // Open the two-pane workspace: navigate the authorized root, present the
-  // navigator pane (the root's references) and the inspector pane (the root
-  // itself). Both views are opened through the Compositor (which owns the
-  // viewIds via re-admission), so the composition/focus/restore architecture
-  // applies unchanged. Returns {navigatorViewId, inspectorViewId}.
+  // A selected-object operation already admitted to rereadLane. Capture the
+  // displayed descriptor as well as selection: an external replacement during
+  // the read must not be overwritten or inherit the old descriptor's token.
+  async function readSelectedInLane(ref, {authority = null, readBlockId}, transition, signal = null) {
+    const key = selectionKey(ref);
+    const previous = liveCurrentPresentation();
+    const before = compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor;
+    const stillSelected = () => !signal?.aborted
+      && selectionKey(selectionModel.selectedSubject()) === key;
+    try {
+      const result = await navigator.navigate(ref, {authority, readBlockId});
+      if (!stillSelected()) {
+        clearInspectorToken();
+        return null;
+      }
+      const live = compositor.liveView(INSPECTOR_VIEW_ID);
+      if (live && live.presentationDescriptor !== before) {
+        liveCurrentPresentation();
+        clearInspectorToken();
+        return null;
+      }
+      const presentation = result.presentations[0];
+      const context = {...(presentation.context ?? {}), writable};
+      const descriptor = toDescriptor({...presentation, context});
+      // The old display may be edited while the read waits, but never while a
+      // replacement attach is outstanding. A stale completion cannot revive it.
+      clearInspectorToken();
+      const pending = {before, descriptor, key, signal, invalidated: false};
+      inFlightPresentation = pending;
+      try {
+        await compositor.presentOn(INSPECTOR_VIEW_ID, descriptor);
+        if (pending.invalidated || !stillSelected()
+            || compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor !== descriptor) {
+          invalidateCurrentPresentation();
+          return null;
+        }
+        commitPresentation(ref, descriptor, result.versionToken ?? null, previous, transition);
+        return descriptor;
+      } finally {
+        inFlightPresentation = null;
+      }
+    } catch (error) {
+      clearInspectorToken();
+      liveCurrentPresentation();
+      throw error;
+    }
+  }
+
+  // Seed the two-pane workspace without inventing a semantic selection. The
+  // initial root token still requires a matching selection at edit use time.
   async function openWorkspace(rootRef, {authority = null, readBlockId, viewDescriptorFor} = {}) {
+    const ref = navigationRef(rootRef);
     const descriptorFor = typeof viewDescriptorFor === 'function'
       ? viewDescriptorFor
       : () => ({kind: 'canvas', width: 64, height: 64});
-    const result = await navigator.navigate(rootRef, {authority, readBlockId});
-    const rootPresentation = result.presentations[0];
-    // Navigator pane: the SAME navigate result, re-kinded to 'navigator' (the
-    // refs are the data; no separate browser model).
-    await compositor.openView({
-      viewId: NAVIGATOR_VIEW_ID,
-      viewDescriptor: descriptorFor(NAVIGATOR_VIEW_ID),
-      presentationDescriptor: toDescriptor(rootPresentation, {kind: 'navigator'}),
+    return enqueueReread(async () => {
+      try {
+        const result = await navigator.navigate(ref, {authority, readBlockId});
+        const rootPresentation = result.presentations[0];
+        clearInspectorToken();
+        await compositor.openView({
+          viewId: NAVIGATOR_VIEW_ID,
+          viewDescriptor: descriptorFor(NAVIGATOR_VIEW_ID),
+          presentationDescriptor: toDescriptor(rootPresentation, {kind: 'navigator'}),
+        });
+        const context = {...(rootPresentation.context ?? {}), writable};
+        const descriptor = toDescriptor({...rootPresentation, context});
+        await compositor.openView({
+          viewId: INSPECTOR_VIEW_ID,
+          viewDescriptor: descriptorFor(INSPECTOR_VIEW_ID),
+          presentationDescriptor: descriptor,
+        });
+        if (compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor === descriptor) {
+          commitPresentation(ref, descriptor, result.versionToken ?? null, null, {mode: 'root'});
+        } else {
+          invalidateCurrentPresentation();
+        }
+        return Object.freeze({navigatorViewId: NAVIGATOR_VIEW_ID, inspectorViewId: INSPECTOR_VIEW_ID});
+      } catch (error) {
+        clearInspectorToken();
+        liveCurrentPresentation();
+        throw error;
+      }
     });
-    // Inspector pane: the root's inspector Presentation, with the writable-slot
-    // set threaded so its editable fields are marked (same as inspectSelected).
-    const inspectorContext = {...(rootPresentation.context ?? {}), writable};
-    await compositor.openView({
-      viewId: INSPECTOR_VIEW_ID,
-      viewDescriptor: descriptorFor(INSPECTOR_VIEW_ID),
-      presentationDescriptor: toDescriptor({...rootPresentation, context: inspectorContext}),
-    });
-    // Pair the transient token with the root's successful read -> present
-    // transition (the root is the initially-inspected object). Replaced on the
-    // next reread/subject change; cleared when the subject becomes unreadable.
-    pairInspectorToken(result.versionToken ?? null, rootRef.objectId ?? null);
-    return Object.freeze({navigatorViewId: NAVIGATOR_VIEW_ID, inspectorViewId: INSPECTOR_VIEW_ID});
   }
 
-  // The user activates a ref (a SELECTION gesture): select it, focus its source
-  // view (navigator by default; the inspector passively follows), and update
-  // the inspector to the newly-selected object. Ref activation is NOT a
-  // CommandRouter dispatch (no Command runs on selection).
-  // Returns the inspector's new presentationDescriptor.
+  function selectObjectInLane(ref, {authority, readBlockId, sourceViewId}) {
+    clearInspectorToken();
+    selectionModel.select(ref);
+    compositor.focusView(sourceViewId);
+    return readSelectedInLane(ref, {authority, readBlockId}, {mode: 'visit'});
+  }
   async function selectObject(ref, {
     authority = null, readBlockId, sourceViewId = NAVIGATOR_VIEW_ID,
   } = {}) {
-    // The inspected subject is changing: drop the prior object's transient
-    // token immediately (it is meaningless for the new subject).
-    pairInspectorToken(null, null);
-    selectionModel.select(ref);
-    compositor.focusView(sourceViewId);
-    const descriptor = await inspectSelected({authority, readBlockId});
-    return descriptor;
+    const target = navigationRef(ref);
+    return enqueueReread(() => selectObjectInLane(target, {authority, readBlockId, sourceViewId}));
   }
 
-  // Re-navigate the currently-selected object and presentOn the inspector.
-  // Used by selectObject and by the observation -> reread path. Returns the
-  // inspector's new presentationDescriptor (or null when nothing is selected).
+  // Public entry points enqueue once. Selection/cursor decisions happen only
+  // when admitted, so callers queued together observe each other's completion.
   async function inspectSelected({authority = null, readBlockId} = {}) {
-    const selected = selectionModel.selectedSubject();
-    if (!selected) return null;
-    const result = await navigator.navigate(selected, {authority, readBlockId});
-    const presentation = result.presentations[0];
-    // Thread the writable-slot set so the projector marks exactly those fields
-    // editable. `writable` is host-neutral slot ids (not authority, not a token).
-    const context = {...(presentation.context ?? {}), writable};
-    const descriptor = toDescriptor({...presentation, context});
-    await compositor.presentOn(INSPECTOR_VIEW_ID, descriptor);
-    // Pair the transient token with the SUCCESSFUL read -> presentOn transition,
-    // keyed to the object it belongs to. A failure presentation (unavailable/
-    // unauthorized) carries NO token (navigate omits it), so this clears to null.
-    pairInspectorToken(result.versionToken ?? null, selected.objectId ?? null);
-    return descriptor;
+    return enqueueReread(() => {
+      const selected = selectionModel.selectedSubject();
+      if (!selected) {
+        clearInspectorToken();
+        return null;
+      }
+      return readSelectedInLane(navigationRef(selected), {authority, readBlockId}, {mode: 'reread'});
+    });
+  }
+  function traverse(direction, {authority = null, readBlockId} = {}) {
+    return enqueueReread(() => {
+      if (!liveCurrentPresentation()) return null;
+      const index = cursor + direction;
+      if (index < 0 || index >= visits.length) return null;
+      const ref = visits[index];
+      clearInspectorToken();
+      selectionModel.select(ref);
+      compositor.focusView(INSPECTOR_VIEW_ID);
+      return readSelectedInLane(ref, {authority, readBlockId}, {mode: 'traverse', index});
+    });
+  }
+
+  const DEFERRED_READ = Symbol('deferred inspector read');
+  function readFollowInLane(request) {
+    if (request.signal.aborted || selectionKey(selectionModel.selectedSubject()) !== request.key) return null;
+    if (editInFlight > 0) {
+      // A queued old read must not overwrite an invalidation accepted later.
+      deferredObservation ??= request;
+      return DEFERRED_READ;
+    }
+    return readSelectedInLane(request.ref, request, {mode: 'reread'}, request.signal);
   }
 
   // The observation -> reread path. `observe(imageId, ...)` surfaces
@@ -235,14 +375,19 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           // Filter the image-wide feed to the selected identity (objectId +
           // imageId, defense-in-depth against a broadened lane contract).
           if (change?.objectId !== selected.objectId) continue;
-          if (selected.imageId && change?.imageId && change.imageId !== selected.imageId) continue;
+          if (typeof selected.imageId === 'string' && selected.imageId !== imageId) continue;
+          if (change?.imageId !== undefined && change.imageId !== imageId) continue;
+          const ref = navigationRef(selected);
+          const request = Object.freeze({
+            ref, key: selectionKey(ref), authority, readBlockId, signal: controller.signal,
+          });
           // EDIT/OBSERVATION BARRIER (olm): if an edit is in flight, DEFER the
           // reread (never drop it) until the edit settles. The deferred marker is
           // one slot (the generator is self-serializing). The drain runs after the
           // edit's success path as the follow's reread, preserving
           // mutation -> observation -> reread.
           if (editInFlight > 0) {
-            deferredObservation = {objectId: change.objectId};
+            deferredObservation = request;
             // Per-follow observability seam (NOT shell-level shared state): lets a
             // test synchronize on the deferral deterministically. Fires only when
             // an invalidation is actually deferred, never when it is merely absent.
@@ -251,8 +396,13 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           }
           // Re-navigate under per-call authority (a fresh authorized reread),
           // serialized on the lane so it can't interleave with a deferred drain.
-          const descriptor = await enqueueReread(() => inspectSelected({authority, readBlockId}));
-          if (onUpdate) onUpdate(descriptor, change);
+          const descriptor = await enqueueReread(() => readFollowInLane(request));
+          // Consumer callbacks stay outside the lane: they may request a read.
+          if (descriptor === DEFERRED_READ) {
+            if (onDeferred) onDeferred(change);
+          } else if (descriptor !== null && onUpdate) {
+            onUpdate(descriptor, change);
+          }
         }
       } catch (error) {
         // An abort is a clean stop; anything else is a real follow failure —
@@ -274,9 +424,10 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
   // INVARIANT: renderer intents arrive carrying a TRANSIENT surface handle;
   // bindings name STABLE logical views; the Compositor is the SOLE authority
   // that maps the transient handle to the currently-live view
-  // (`compositor.viewForSurfaceHandle`). The shell never captures, stores,
-  // refreshes or compares surface handles, keeps no view<->surface state, and
-  // never consults the Compositor's durable intent for interaction (durable
+  // (`compositor.viewForSurfaceHandle`). A queued ref activation retains only
+  // its own ephemeral source receipt (handle + descriptor), rechecked against
+  // that owner at admission. No binding/history captures a handle or keeps a
+  // view<->surface map. The shell never consults durable intent for interaction (durable
   // intent is persistence/restoration information; it lists lost views by design
   // and is never evidence of a live realization). Consequently a binding survives
   // a close/loss + re-open of its logical view unchanged, and an intent labelled
@@ -316,14 +467,20 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
   // its own authority when it acts (ADR 0005, as amended). bindIntents' top-level
   // authority/readBlockId belong to the ref path's reread and are deliberately not
   // threaded here.
-  async function activateOnView({view, binding, key, authority = null, readBlockId}) {
+  async function activateOnView({view, currentView, binding, key, authority = null, readBlockId}) {
     const classified = classifyActivationResult(
       binding.resolveItem(view.presentationDescriptor, key), view.viewId,
     );
     if (classified.outcome === 'none') return null;
     if (classified.outcome === 'ref') {
-      await selectObject(classified.ref, {authority, readBlockId, sourceViewId: view.viewId});
-      return classified.ref;
+      const ref = navigationRef(classified.ref);
+      const descriptor = await enqueueReread(() => {
+        const current = currentView();
+        if (!current || current.viewId !== view.viewId
+            || current.presentationDescriptor !== view.presentationDescriptor) return null;
+        return selectObjectInLane(ref, {authority, readBlockId, sourceViewId: view.viewId});
+      });
+      return descriptor === null ? null : classified.ref;
     }
     if (!binding.activateTarget) {
       throw new TypeError(
@@ -359,7 +516,8 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     // A DIRECT caller stays LOUD: every classification and consumer failure
     // rejects here. Only the renderer-event path is fire-and-forget, and it has
     // its own observable channel (bindIntents' onActivateError).
-    return activateOnView({view, binding: {resolveItem, activateTarget}, key, authority, readBlockId});
+    return activateOnView({view, currentView: () => compositor.liveView(viewId),
+      binding: {resolveItem, activateTarget}, key, authority, readBlockId});
   }
 
   // ----- edit bindings (row 65) -----
@@ -377,11 +535,19 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     return null; // stale / out-of-range / non-writable key
   }
 
-  function inspectorTokenFor() {
-    // The transient token is valid ONLY if the currently-displayed inspector is
-    // still the object it was captured for (it is cleared on subject change).
-    const selected = selectionModel.selectedSubject();
-    return (selected && selected.objectId === inspectorTokenSubjectId) ? inspectorVersionToken : null;
+  function inspectorTokenFor(descriptor) {
+    const current = liveCurrentPresentation();
+    const receipt = inspectorTokenReceipt;
+    if (!receipt || receipt !== current
+        || descriptor !== receipt.descriptor
+        || selectionKey(selectionModel.selectedSubject()) !== receipt.key
+        || selectionKey(descriptor?.subject) !== receipt.key) {
+      // Clear, rather than just mask: restoring a previous selection or
+      // descriptor after an observed mismatch cannot revive its old token.
+      clearInspectorToken();
+      return null;
+    }
+    return inspectorVersionToken;
   }
 
   function inspectorEditBinding({commandId, onEdited, onEditError, authority, readBlockId}) {
@@ -755,22 +921,12 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
             // serialized lane (so it can't interleave with a subsequent follow
             // reread). This pairs the token to the current version and is the
             // mutation -> observation -> reread acceptance property.
-            const deferredObjectId = deferredObservation.objectId;
+            const request = deferredObservation;
             deferredObservation = null;
             // Fire-and-forget onto the lane; the follow loop's next event will
             // observe nothing new (the cursor advanced) and idle. Errors here are
             // the follow path's concern (onError), not the edit's.
-            enqueueReread(() => {
-              // Re-check the subject INSIDE the enqueued reread (not just at
-              // enqueue time): a selectObject during the defer window runs its OWN
-              // inspectSelected for the NEW subject (bypassing the lane) and pairs
-              // its token. If the subject has moved on by the time this drain runs,
-              // the deferred observation for the OLD subject is moot — skip it
-              // rather than re-present/re-pair the new subject with stale context.
-              const now = selectionModel.selectedSubject();
-              if (!now || now.objectId !== deferredObjectId) return null;
-              return binding.reread();
-            }).catch(() => {});
+            enqueueReread(() => readFollowInLane(request)).catch(() => {});
           } else {
             // CLEAR-ON-ERROR: the edit did not commit (denied) or conflicted on an
             // external write. The error arm's reread() (if the caller takes it) is
@@ -910,7 +1066,8 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
         // it. Reported EXACTLY ONCE, and a throwing reporter is swallowed rather
         // than starting a second reporting loop. Without the hook the historical
         // best-effort swallow is preserved, so existing callers are unchanged.
-        return activateOnView({view, binding, key: intent.key, authority, readBlockId}).catch((error) => {
+        return activateOnView({view, currentView: () => compositor.viewForSurfaceHandle(surfaceHandle),
+          binding, key: intent.key, authority, readBlockId}).catch((error) => {
           if (!onActivateError) return;
           try {
             onActivateError(error, Object.freeze({viewId: view.viewId}));
@@ -943,6 +1100,9 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     openWorkspace,
     selectObject,
     inspectSelected,
+    goBack: (options) => traverse(-1, options),
+    goForward: (options) => traverse(1, options),
+    navigationState,
     followSelected,
     handleActivateItem,
     handleEditField,
@@ -953,9 +1113,9 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     // currently-displayed inspector (NEVER exposed on a descriptor). Lets a test
     // prove the token's lifecycle (set on presentOn, cleared on subject change)
     // without it ever leaking into Presentation/SemanticUi/durableIntent data.
-    _inspectorToken: () => ({token: inspectorVersionToken, objectId: inspectorTokenSubjectId}),
+    _inspectorToken: () => ({token: inspectorVersionToken, objectId: inspectorTokenReceipt?.ref.objectId ?? null}),
   });
 }
 
-export {createEnvironmentShell};
-export default {createEnvironmentShell};
+export {createEnvironmentShell, UnsupportedNavigationTargetError};
+export default {createEnvironmentShell, UnsupportedNavigationTargetError};

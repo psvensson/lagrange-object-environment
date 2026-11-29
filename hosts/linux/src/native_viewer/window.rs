@@ -28,14 +28,50 @@ struct Handles {
     inspector: String,
 }
 #[derive(Deserialize)]
+enum RefKind {
+    #[serde(rename = "ref")]
+    Ref,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ObjectLocation {
+    #[serde(rename = "kind")]
+    _kind: RefKind,
+    #[serde(default, deserialize_with = "optional_image_id")]
+    image_id: Option<String>,
+    #[serde(deserialize_with = "nonempty_object_id")]
+    object_id: String,
+}
+fn optional_image_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
+}
+fn nonempty_object_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = String::deserialize(input)?;
+    if value.is_empty() {
+        return Err(serde::de::Error::custom("Object identity must not be empty"));
+    }
+    Ok(value)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NavigationState {
+    // An explicit null is legal; an omitted state field is a malformed result.
+    #[serde(deserialize_with = "Option::deserialize")]
+    current: Option<ObjectLocation>,
+    can_back: bool,
+    can_forward: bool,
+}
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum OperationResult {
-    Ready { handles: Handles },
+    Ready { handles: Handles, navigation: NavigationState },
     ThemeFailed,
     ReadFailed,
 }
 enum Command {
     Refresh,
+    Back,
+    Forward,
     Activate(RealizedIntent),
 }
 struct InputQueue {
@@ -46,7 +82,7 @@ struct InputQueue {
 }
 impl InputQueue {
     fn push(&mut self, command: Command) -> bool {
-        if self.closing || (matches!(&command, Command::Activate(_)) && !self.intents_enabled) {
+        if self.closing || (!matches!(&command, Command::Refresh) && !self.intents_enabled) {
             return false;
         }
         if self.commands.len() == QUEUE_LIMIT {
@@ -66,6 +102,9 @@ pub struct Viewer {
     window: gtk4::Window,
     status: gtk4::Label,
     refresh: gtk4::Button,
+    back: gtk4::Button,
+    forward: gtk4::Button,
+    location: gtk4::Label,
     project: gtk4::Box,
     inspector: gtk4::Box,
     renderer: RendererPortHost,
@@ -107,9 +146,19 @@ impl Viewer {
         let status = gtk4::Label::new(Some("Connecting…"));
         status.set_xalign(0.0);
         let refresh = gtk4::Button::with_label("Refresh");
+        let back = gtk4::Button::with_label("Back");
+        let forward = gtk4::Button::with_label("Forward");
+        back.set_sensitive(false);
+        forward.set_sensitive(false);
+        let location = gtk4::Label::new(None);
+        location.set_xalign(0.0);
+        location.set_selectable(true);
+        location.set_wrap(true);
         let toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         status.set_hexpand(true);
         toolbar.append(&status);
+        toolbar.append(&back);
+        toolbar.append(&forward);
         toolbar.append(&refresh);
         let panes = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         panes.set_position(340);
@@ -130,6 +179,7 @@ impl Viewer {
         panes.set_end_child(Some(&right));
         body.append(&endpoint);
         body.append(&toolbar);
+        body.append(&location);
         body.append(&panes);
         window.set_child(Some(&body));
         let (mut renderer, renderer_tx) = RendererPortHost::new(Box::new(|_| {
@@ -145,6 +195,24 @@ impl Viewer {
         renderer.adapter().set_intent_sink(Rc::new(move |event| {
             input.borrow_mut().push(Command::Activate(event));
         }));
+        // Production button wiring carries only directions into the existing
+        // FIFO. The shell chooses targets/cursors when each operation runs.
+        let input = queue.clone();
+        let notice = status.clone();
+        back.connect_clicked(move |_| {
+            let mut input = input.borrow_mut();
+            let dropped = input.dropped;
+            input.push(Command::Back);
+            if input.dropped != dropped { notice.set_text("Input queue full. Please wait."); }
+        });
+        let input = queue.clone();
+        let notice = status.clone();
+        forward.connect_clicked(move |_| {
+            let mut input = input.borrow_mut();
+            let dropped = input.dropped;
+            input.push(Command::Forward);
+            if input.dropped != dropped { notice.set_text("Input queue full. Please wait."); }
+        });
         let (commands, mut requests) = async_mpsc::channel(1);
         let (close, mut closing) = watch::channel(false);
         let (notify, events) = mpsc::channel();
@@ -200,6 +268,8 @@ impl Viewer {
                     };
                     next = Some(match command {
                         Command::Refresh => open.clone(),
+                        Command::Back => "__nativeSession.goBack()".into(),
+                        Command::Forward => "__nativeSession.goForward()".into(),
                         Command::Activate(event) => format!("__nativeSession.activate({}, {})",
                             serde_json::to_string(&event.surface_handle).expect("string serialization"),
                             serde_json::to_string(&event.intent).expect("intent serialization")),
@@ -217,6 +287,9 @@ impl Viewer {
             window,
             status,
             refresh,
+            back,
+            forward,
+            location,
             project,
             inspector,
             renderer,
@@ -241,6 +314,9 @@ impl Viewer {
     pub fn refresh_button(&self) -> gtk4::Button {
         self.refresh.clone()
     }
+    pub fn back_button(&self) -> gtk4::Button { self.back.clone() }
+    pub fn forward_button(&self) -> gtk4::Button { self.forward.clone() }
+    pub fn location_text(&self) -> String { self.location.text().to_string() }
     pub fn status_text(&self) -> String {
         self.status.text().to_string()
     }
@@ -295,6 +371,9 @@ impl Viewer {
         self.closing = true;
         self.renderer.retire_styles(); // independent of a held guest command
         self.ready = false;
+        self.back.set_sensitive(false);
+        self.forward.set_sensitive(false);
+        self.location.set_text("");
         {
             let mut input = self.queue.borrow_mut();
             input.closing = true;
@@ -316,7 +395,7 @@ impl Viewer {
                         continue;
                     }
                     match result {
-                        Ok(OperationResult::Ready { handles }) => {
+                        Ok(OperationResult::Ready { handles, navigation }) => {
                             let mounted = self
                                 .renderer
                                 .adapter()
@@ -334,12 +413,22 @@ impl Viewer {
                             self.handles = Some(handles);
                             self.ready = true;
                             self.queue.borrow_mut().intents_enabled = true;
+                            self.back.set_sensitive(navigation.can_back);
+                            self.forward.set_sensitive(navigation.can_forward);
+                            self.location.set_text(&navigation.current.map_or_else(
+                                || "No object selected.".into(),
+                                |current| format!("Image: {} · Object: {}",
+                                    current.image_id.as_deref().unwrap_or("(unspecified)"), current.object_id),
+                            ));
                             self.project.set_sensitive(true);
                             self.inspector.set_sensitive(true);
                             self.status.set_text("Connected · Read only");
                         }
                         Ok(failure @ (OperationResult::ThemeFailed | OperationResult::ReadFailed)) => {
                             self.ready = false;
+                            self.back.set_sensitive(false);
+                            self.forward.set_sensitive(false);
+                            self.location.set_text("");
                             {
                                 let mut input = self.queue.borrow_mut();
                                 input.commands.clear();
@@ -364,6 +453,9 @@ impl Viewer {
                     self.stopped = Some(clean && !self.failed);
                     if !clean { self.request_close(); }
                     self.ready = false;
+                    self.back.set_sensitive(false);
+                    self.forward.set_sensitive(false);
+                    self.location.set_text("");
                     self.busy = false;
                     let _ = self.renderer.adapter().destroy_all();
                 }
@@ -389,6 +481,8 @@ impl Viewer {
                 return;
             }
             self.busy = true;
+            self.back.set_sensitive(false);
+            self.forward.set_sensitive(false);
             self.status.set_text("Reading…");
             break;
         }
@@ -418,5 +512,64 @@ impl Drop for Viewer {
         self.transport.close();
         let _ = self.close.send(true);
         let _ = self.renderer.adapter().destroy_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OperationResult;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn navigation_result_has_a_closed_explicit_data_shape() {
+        let empty = json!({"kind":"ready", "handles":{"project":"p", "inspector":"i"},
+            "navigation":{"current":null, "canBack":false, "canForward":false}});
+        assert!(serde_json::from_value::<OperationResult>(empty.clone()).is_ok());
+        let mut located = empty.clone();
+        located["navigation"]["current"] = json!({"kind":"ref", "imageId":"image", "objectId":"object"});
+        assert!(serde_json::from_value::<OperationResult>(located.clone()).is_ok());
+        // Absent and empty image identifiers retain the shared distinction;
+        // neither is silently manufactured from a present null or other type.
+        for image in [None, Some(json!(""))] {
+            let mut value = located.clone();
+            let current = value["navigation"]["current"].as_object_mut().unwrap();
+            current.remove("imageId");
+            if let Some(image) = image { current.insert("imageId".into(), image); }
+            assert!(serde_json::from_value::<OperationResult>(value).is_ok());
+        }
+        for field in ["current", "canBack", "canForward"] {
+            let mut value = empty.clone();
+            value["navigation"].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<OperationResult>(value).is_err(), "missing {field}");
+        }
+        for field in ["kind", "objectId"] {
+            let mut value = located.clone();
+            value["navigation"]["current"].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<OperationResult>(value).is_err(), "missing current {field}");
+        }
+        let mut absent = empty.clone();
+        absent.as_object_mut().unwrap().remove("navigation");
+        assert!(serde_json::from_value::<OperationResult>(absent).is_err());
+        for (pointer, invalid) in [
+            ("/navigation", Value::Null),
+            ("/navigation/current", json!([])),
+            ("/navigation/current/kind", json!("pinned-ref")),
+            ("/navigation/current/objectId", json!("")),
+            ("/navigation/current/objectId", json!(5)),
+            ("/navigation/current/imageId", Value::Null),
+            ("/navigation/current/imageId", json!(5)),
+            ("/navigation/canBack", json!(1)),
+            ("/navigation/canForward", Value::Null),
+        ] {
+            let mut value = located.clone();
+            *value.pointer_mut(pointer).unwrap() = invalid;
+            assert!(serde_json::from_value::<OperationResult>(value).is_err(), "invalid {pointer}");
+        }
+        for pointer in ["", "/navigation", "/navigation/current"] {
+            let mut value = located.clone();
+            value.pointer_mut(pointer).unwrap().as_object_mut().unwrap()
+                .insert("unexpected".into(), json!(true));
+            assert!(serde_json::from_value::<OperationResult>(value).is_err(), "extra field at {pointer}");
+        }
     }
 }

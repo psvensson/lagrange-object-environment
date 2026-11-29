@@ -77,6 +77,29 @@ member survives recoverable initial failures until its ordinary activation
 completes. Activation uses the existing shell binding and completed presentation
 work; it performs no Theme traversal.
 
+Back and Forward use the shared shell's
+[bounded object history](object-navigation.md). It retains at most 64 ordinary
+reference identities and freshly rereads the adjacent target under the service's
+current authorization. Project member and inspector-reference activations enter
+that history; the Project container and delegated semantic class/method targets
+do not. New distinct visits discard the Forward branch, while Refresh and an
+adjacent duplicate activation preserve it. Refusals are completed pages at the
+attempted identity, never a cached success or a silently skipped visit. Pins are
+explicitly unsupported until Bead `lagrange-object-environment-eqq` supplies the
+historical-read contract. A pinned activation reports the existing recoverable
+read-failure status without reading the previous selection; Refresh repairs the
+same composition after the data is corrected.
+
+The production toolbar emits direction-only commands. After completed work the
+actor returns the shell's `{current, canBack, canForward}` snapshot alongside the
+existing handles. Rust validates the closed envelope and displays plain image
+and object labels; it owns no target stack, cursor, authority or cached records.
+An empty inspector reports `No object selected.` with both directions disabled.
+While reading, directions are disabled and the last completed location stays
+visible. Recoverable nonready outcomes and close clear the location and disable
+both directions. A later result cannot revive closed input. Back/Forward make
+only the selected object read, without Theme/Project refresh or prefetch.
+
 `LinuxRendererAdapter` owns stable GTK containers, mounting, replacement and
 teardown. Each realization captures its opaque surface handle and immutable
 epoch in a plain-intent sink. `semantic_gtk` owns the controls and emission, and
@@ -84,8 +107,8 @@ disables the sink when a realization is dropped. Existing test users retain the
 default inspection buffer. Neither the adapter nor the host decodes item keys
 into references or makes authorization decisions.
 
-All clicks and Refresh enter one GTK-owned FIFO with capacity 32. Exactly one
-operation is sent to the non-GTK worker at a time. After that operation completes
+Semantic clicks, Back, Forward and Refresh enter one GTK-owned FIFO with capacity
+32. Exactly one operation is sent to the non-GTK worker at a time. After it completes
 through rendering, the GTK owner checks the next intent's realization epoch;
 a queued old event cannot select a different target under a reused key on the
 same surface. Excess input is dropped without a worker backlog. The GLib callback
@@ -135,6 +158,12 @@ pump; that separate limitation remains Bead `fls`.
 
 `native_read_transport.rs` tests transport mechanics; `native_viewer.rs` drives
 real GTK controls and launches the actual existing binary against scripted HTTP.
+Its navigation controls require conflicting fresh values, denial/missing pages,
+branch truncation, Refresh preserving Forward, relative FIFO order, stale epochs,
+pin refusal/recovery and immediate close during a held Back request. The separate
+closed-result test refuses missing or malformed navigation data. Existing locale
+children still require exactly seventeen Theme reads followed by Project/root;
+navigation adds no startup reads or ready-marker fields.
 Those fixtures do not establish Images authorization or cluster integration.
 Development acceptance under Bead `spo` uses the explicitly admitted Lagrange
 source through the same supervised three-process launcher as the interactive

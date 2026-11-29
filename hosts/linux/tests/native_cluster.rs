@@ -80,6 +80,11 @@ fn follow(app: &Viewer, object_id: &str) {
         .find(|button| button.label().as_deref() == Some(object_id))
         .expect("ordinary current reference action").emit_clicked();
 }
+fn location(reference: &Value) -> String {
+    assert_eq!(reference["kind"], "ref");
+    format!("Image: {} · Object: {}", reference["imageId"].as_str().unwrap(),
+        reference["objectId"].as_str().unwrap())
+}
 fn drive(app: &mut Viewer, mut until: impl FnMut(&Viewer) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -166,10 +171,15 @@ fn real_cluster_native_navigation() {
         buttons(&app.inspector_pane()).is_empty(),
         "startup does not prefetch members"
     );
+    assert_eq!(app.location_text(), "No object selected.");
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
     let members = oracle["descriptor"]["members"].as_array().unwrap();
     let root = members.iter().position(|m| m["key"] == "root").unwrap();
     let denied = members.iter().position(|m| m["key"] == "denied").unwrap();
     let environment = members.iter().position(|m| m["key"] == "environment-catalog").unwrap();
+    let root_location = location(&members[root]["target"]);
+    let target_location = location(&oracle["root"]["slots"]["target"]);
     assert_eq!(members[environment]["role"], "environment");
     assert_eq!(members[environment]["target"]["objectId"], "environment/catalog");
     buttons(&app.project_pane())[environment].emit_clicked();
@@ -185,6 +195,7 @@ fn real_cluster_native_navigation() {
     drive(&mut app, |v| {
         v.ready() && text(&v.inspector_pane()).contains(root_title)
     });
+    assert_eq!(app.location_text(), root_location);
     buttons(&app.inspector_pane())[0].emit_clicked();
     let target_title = oracle["target"]["slots"]["title"]["value"]
         .as_str()
@@ -192,6 +203,27 @@ fn real_cluster_native_navigation() {
     drive(&mut app, |v| {
         v.ready() && text(&v.inspector_pane()).contains(target_title)
     });
+    assert_eq!(app.location_text(), target_location);
+    assert!(app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
+    app.back_button().emit_clicked();
+    drive(&mut app, |v| v.ready() && text(&v.inspector_pane()).contains(root_title));
+    assert_eq!(app.location_text(), root_location);
+    assert!(app.back_button().is_sensitive());
+    assert!(app.forward_button().is_sensitive());
+    app.forward_button().emit_clicked();
+    drive(&mut app, |v| v.ready() && text(&v.inspector_pane()).contains(target_title));
+    assert_eq!(app.location_text(), target_location);
+    assert!(!app.forward_button().is_sensitive());
+    // A current ordinary Project activation after Back truncates the target
+    // branch. GTK never chooses the historical object or owns the cursor.
+    app.back_button().emit_clicked();
+    drive(&mut app, |v| v.ready() && text(&v.inspector_pane()).contains(root_title));
+    assert!(app.forward_button().is_sensitive());
+    buttons(&app.project_pane())[environment].emit_clicked();
+    drive(&mut app, |v| v.ready() && text(&v.inspector_pane()).contains("environment-catalog/v1"));
+    assert_eq!(app.location_text(), location(&members[environment]["target"]));
+    assert!(!app.forward_button().is_sensitive());
     buttons(&app.project_pane())[denied].emit_clicked();
     drive(&mut app, |v| {
         v.ready() && text(&v.inspector_pane()).contains("Not authorized")
@@ -214,12 +246,17 @@ fn real_cluster_native_navigation() {
     assert!(refused.status_text().contains("Theme cannot be read"));
     assert!(buttons(&refused.project_pane()).is_empty());
     close(&mut refused);
-    // Revocation must replace a previously successful read. Starting from the
-    // denied-member presentation would let a dropped activation pass vacuously.
+    // Leave an actually readable root/target pair. Each direction must issue a
+    // fresh authorized read after revocation, replacing known successful data.
     buttons(&app.project_pane())[root].emit_clicked();
     drive(&mut app, |v| {
         v.ready() && text(&v.inspector_pane()).contains(root_title)
     });
+    buttons(&app.inspector_pane())[0].emit_clicked();
+    drive(&mut app, |v| v.ready() && text(&v.inspector_pane()).contains(target_title));
+    assert_eq!(app.location_text(), target_location);
+    assert!(app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
     assert_eq!(rgb(&tool(&app.project_pane())), expected_rgb);
     let retained = tool(&app.project_pane());
     app.project_pane().set_sensitive(false);
@@ -230,10 +267,30 @@ fn real_cluster_native_navigation() {
     println!("NATIVE_CLUSTER_REVOKE");
     std::io::stdout().flush().unwrap();
     drive(&mut app, |_| Path::new(&control).exists());
+    app.back_button().emit_clicked();
+    drive(&mut app, |v| {
+        v.ready() && v.pending_commands() == 0
+            && v.location_text() == root_location
+            && text(&v.inspector_pane()).contains("Not authorized")
+    });
+    assert!(!text(&app.inspector_pane()).contains(root_title));
+    assert!(!text(&app.inspector_pane()).contains(target_title));
+    assert!(app.forward_button().is_sensitive());
+    app.forward_button().emit_clicked();
+    drive(&mut app, |v| {
+        v.ready() && v.pending_commands() == 0
+            && v.location_text() == target_location
+            && text(&v.inspector_pane()).contains("Not authorized")
+    });
+    assert!(!text(&app.inspector_pane()).contains(target_title));
+    assert!(!app.forward_button().is_sensitive());
+    // Retain the direct member activation control too; the distinct completed
+    // location prevents a dropped activation from reusing the preceding page.
     buttons(&app.project_pane())[root].emit_clicked();
     drive(&mut app, |v| {
         v.ready()
             && v.pending_commands() == 0
+            && v.location_text() == root_location
             && text(&v.inspector_pane()).contains("Not authorized")
     });
     assert!(!text(&app.inspector_pane()).contains(root_title));
@@ -241,6 +298,9 @@ fn real_cluster_native_navigation() {
     app.enqueue_refresh();
     drive(&mut app, |v| !v.busy() && v.pending_commands() == 0);
     assert!(!app.ready());
+    assert!(app.location_text().is_empty());
+    assert!(!app.back_button().is_sensitive());
+    assert!(!app.forward_button().is_sensitive());
     assert!(!app.project_pane().is_sensitive());
     assert!(app.status_text().contains("Theme cannot be read"));
     assert_eq!(tool(&app.project_pane()), retained);

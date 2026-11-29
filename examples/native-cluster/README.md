@@ -147,8 +147,14 @@ paths. The pure [`demo-limits.js`](demo-limits.js) delegate supplies their fixed
 bounds.
 
 The first tour opens the Project, inspects `root`, follows its reference to
-`target`, exercises the restricted reference and Refresh. Remote editing,
-method replacement, live observation and Theme composition retain their
+`target`, and uses Back/Forward to revisit those objects with fresh authorized
+reads. The location shows the completed image/object identity. A distinct new
+visit after Back discards Forward; Refresh rereads Theme, Project and selection
+without appending a visit. History is transient and holds at most 64 ordinary
+reference identities, without records or credentials. Restricted objects show
+an explicit denial at their location; pinned historical refs are unsupported.
+The catalog/Theme/token graph is navigated the same way. Remote editing, method
+replacement, live observation and native Session/Theme following retain their
 separate contracts.
 
 ## Launch feedback
@@ -199,8 +205,10 @@ xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-source.js \
 ```
 
 The harness calls the same launcher and cohort as the interactive demo. It
-requires the actual CLI window, then runs the existing Rust GTK navigation,
-denial and revocation proof against the same service. Private seed controls
+requires the actual CLI window, then runs the production GTK Back/Forward and
+ordinary-reference journey against the same service. Both directions must show
+fresh denial after revocation of a previously readable root/target pair, before
+explicit Refresh withdraws the Theme. Private seed controls
 obtain independent full before/after graph and history snapshots; their equality
 must hold after the read-only journey. These controls exist only on the parent's
 private IPC channel after installation.
