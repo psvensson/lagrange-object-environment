@@ -69,7 +69,7 @@ if (role === 'descendant') {
       if (child) {
         tellChild('stop');
         // The sole successful receipt gate: an acknowledgement is not closure.
-        await (holdClose ? childHeld : childClosed);
+        await childClosed;
       }
       terminalSent = true;
       send(failure ? {event: 'failed', message: String(failure.message).slice(0, 256)} : {event: 'closed'});
