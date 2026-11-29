@@ -51,8 +51,9 @@ adds no probe to the ordinary viewer and does not change its exact ready record.
 executable children prove both hostile `LC_ALL` precedence and preservation of a
 separate `LC_TIME=C` selection, compare the numeric results to Rust expectations,
 and require the same categories before and after GTK. The ordinary `view` child
-also selects a member under Swedish locale and must complete its Project/member
-reads, map the window, and exit cleanly. `host_runtime_structural_guard.rs` guards
+also selects only the requested root member under Swedish locale. It must complete
+the independent fixture's exact seventeen catalog/Theme/token reads followed by
+Project/root, map the window, and exit cleanly. `host_runtime_structural_guard.rs` guards
 the synchronous first-statement bootstrap and its single owner, including controls
 that remove, delay, comment out, quote, or condition the call. CI generates the
 locale explicitly; an unavailable locale is a failure, never a skipped proof.
@@ -60,13 +61,21 @@ locale explicitly; an unavailable locale is a failure, never a skipped proof.
 ## Viewer assembly
 
 `native_viewer/session.js` embeds the existing ImageReadConnection, remote
-ImageClientAdapter, registries, ProjectBrowser, ObjectNavigator, selection,
-EnvironmentShell and Compositor. The only Images entry is the pinned public
-portable-runtime artifact, used for its canonical reference helper. Startup
-opens the configured Project and the already-supported empty inspector. It
-performs no member read unless a GTK action or explicit `--member` requests it.
-Activation uses the ordinary shell binding; its returned completion Promise
-covers the existing single error-reporting path and completed presentation work.
+ImageClientAdapter, registries, ThemeResolver, ProjectBrowser, ObjectNavigator,
+selection, EnvironmentShell and Compositor. The only Images entry is the pinned
+public portable-runtime artifact, used for its canonical reference helper.
+Synchronous assembly retains one composition before the first asynchronous read.
+Startup and explicit Refresh resolve the image's actual `environment/catalog`
+default through ordinary remote object reads, then await NativeStylePort's GTK
+acknowledgment before Project/inspector work. The server selects authority and
+the read Block for each request; the viewer supplies neither.
+
+The configured Project and the already-supported empty inspector open only after
+that acknowledgment. Catalog dependencies are read, but no Project member is
+selected/read unless a GTK action or explicit `--member` requests it. A requested
+member survives recoverable initial failures until its ordinary activation
+completes. Activation uses the existing shell binding and completed presentation
+work; it performs no Theme traversal.
 
 `LinuxRendererAdapter` owns stable GTK containers, mounting, replacement and
 teardown. Each realization captures its opaque surface handle and immutable
@@ -84,23 +93,36 @@ processes at most 64 native host requests (renderer operations or scalar style
 dispatches) and never recursively iterates the main context while borrowing the
 host. The worker and JavaScript owner never touch GTK.
 
-Refresh uses ProjectBrowser.refresh and the shell's current-selection reread.
-A failed Project read leaves a fixed failure status and disables the stale panes;
-Refresh can reconnect. Object read refusals use existing unauthorized/unavailable
-presentations. Writable capability lists are empty. No observation, writes,
-compiler or native E5/E6 acceptance is claimed.
+After Theme acknowledgment, Refresh uses ProjectBrowser's current active-subject
+query to open or refresh the Project, then the shell's current-selection reread.
+Missing, denied, malformed or unavailable Theme data first awaits explicit null
+withdrawal, reports `Theme cannot be read or is invalid. Use Refresh to retry.`,
+and performs no Project/selection read. Initial Theme failure presents no semantic
+pane; later failure preserves the existing handles and disables stale interaction.
+A failed Project read has its separate fixed read-failure status. Both outcomes
+retain the same composition and style lifetime for explicit Refresh. Browser and
+Compositor queries remain authoritative for view state; there is no replacement
+view map or restart of a retired control. Object read refusals during ordinary
+navigation use existing unauthorized/unavailable presentations. Writable
+capability lists are empty. No observation, writes, compiler or native E5/E6
+acceptance is claimed.
 
 The actor also has a separate `__viewerStyle` control supplied by
 [NativeStylePort](native-style-bridge.md). It can acknowledge already resolved
 scalar application/withdrawal on GTK without changing the six renderer methods.
-The current production session does not select/read a Theme or start following;
-catalog appearance and native Session adoption are separate slices.
+The production composition passes only resolver scalars or explicit null to this
+control. It performs no remote observation: server edits and revocation affect
+appearance on the next explicit Refresh. Native Session identity/follow adoption
+and profile selection remain separate work; no personal Session is fabricated.
 
 Shutdown stops input admission, retires native style admission and closes the
 native network transport before waiting for JavaScript. Queued style apply or
 withdrawal is cancelled even if the guest cannot progress. Recoverable read and
-Refresh failures retain the live style control. GTK keeps pumping teardown operations while the actor
-applies its existing five-second whole-drain policy. The CLI retains an independent
+Refresh failures retain the live style control. Style apply/withdrawal rejection,
+canonical renderer resource loss, actor/evaluation failure and malformed operation
+results are terminal. Their failure status survives successful teardown and makes
+the process exit unsuccessfully. GTK keeps pumping teardown operations while the
+actor applies its existing five-second whole-drain policy. The CLI retains an independent
 eight-second process ceiling even after GUI/actor cleanup, because OS DNS can
 outlive HTTP cancellation and block executor destruction. Incomplete shutdown
 exits 1 with a fixed message. The

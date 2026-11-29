@@ -8,6 +8,7 @@ use lagrange_host_linux::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     io::{BufRead, Read, Write},
     net::{TcpListener, TcpStream},
     process::{Command, Output, Stdio},
@@ -20,6 +21,38 @@ use std::{
 };
 const TOKEN: &str = "native-viewer-test-only";
 const SWEDISH_LOCALE: &str = "sv_SE.UTF-8";
+const CATALOG: &str = "environment/catalog";
+const THEME: &str = "fixture/theme";
+fn token_id(path: &str) -> String { format!("{THEME}/tokens/{path}") }
+fn fixture_tokens() -> Vec<Value> {
+    serde_json::from_str(include_str!("../../../test/fixtures/theme/stock-tokens.json")).unwrap()
+}
+fn theme_reads() -> Vec<String> {
+    let mut ids = vec![CATALOG.into(), THEME.into()];
+    ids.extend(fixture_tokens().iter().map(|token| token_id(token["path"].as_str().unwrap())));
+    assert_eq!(ids.len(), 17);
+    ids
+}
+fn theme_records() -> BTreeMap<String, Value> {
+    let reference = |id: &str| json!({"kind":"ref","imageId":"i","objectId":id});
+    let mut records = BTreeMap::new();
+    let mut indexed = vec![];
+    for token in fixture_tokens() {
+        let id = token_id(token["path"].as_str().unwrap());
+        indexed.push(reference(&id));
+        let value = if token["path"] == "text.primary" { json!({"kind":"text","value":"#112233"}) }
+            else if let Some(number) = token["value"].as_u64() { json!({"kind":"integer","value":number.to_string()}) }
+            else { json!({"kind":"text","value":token["value"]}) };
+        records.insert(id, json!({"slots":{"format":{"kind":"text","value":"environment-design-token/v1"},
+            "path":{"kind":"text","value":token["path"]}, "type":{"kind":"text","value":token["type"]},
+            "value":value},"indexed":[],"versionToken":"fixture-token"}));
+    }
+    records.insert(THEME.into(), json!({"slots":{"format":{"kind":"text","value":"environment-theme/root/v1"},
+        "name":{"kind":"text","value":"Fixture Theme"}},"indexed":indexed,"versionToken":"fixture-theme"}));
+    records.insert(CATALOG.into(), json!({"slots":{"format":{"kind":"text","value":"environment-catalog/v1"},
+        "defaultTheme":reference(THEME)},"indexed":[reference(THEME)],"versionToken":"fixture-catalog"}));
+    records
+}
 struct Hold {
     operation: String,
     entered: mpsc::Sender<()>,
@@ -29,6 +62,9 @@ struct Data {
     name: String,
     child: String,
     deny: bool,
+    deny_project: bool,
+    deny_object: Option<String>,
+    theme: BTreeMap<String, Value>,
     empty: bool,
     reads: Vec<String>,
     hold: Option<Hold>,
@@ -48,6 +84,9 @@ impl Fixture {
             name: "Native Project".into(),
             child: "b".into(),
             deny: false,
+            deny_project: false,
+            deny_object: None,
+            theme: theme_records(),
             empty: false,
             reads: vec![],
             hold: None,
@@ -75,6 +114,7 @@ impl Fixture {
                     continue;
                 };
                 let operation = body["operation"].as_str().unwrap().to_string();
+                let object = body["objectId"].as_str().unwrap_or("");
                 let hold = {
                     let mut state = state.lock().unwrap();
                     state.reads.push(if operation == "project" {
@@ -85,7 +125,7 @@ impl Fixture {
                     if state
                         .hold
                         .as_ref()
-                        .is_some_and(|h| h.operation == operation)
+                        .is_some_and(|h| h.operation == operation || (operation == "object" && h.operation == object))
                     {
                         state.hold.take()
                     } else {
@@ -97,10 +137,12 @@ impl Fixture {
                     let _ = hold.release.recv_timeout(Duration::from_secs(3));
                 }
                 let state = state.lock().unwrap();
-                let object = body["objectId"].as_str().unwrap_or("");
-                let denied = state.deny || object == "denied";
+                let denied = state.deny || object == "denied" ||
+                    (state.deny_project && operation == "project") || state.deny_object.as_deref() == Some(object);
                 let result = if operation == "project" {
                     json!({"descriptor":{"projectId":"p","name":state.name,"members":if state.empty {vec![]} else {vec![json!({"key":"root","role":"application-root","target":{"kind":"ref","imageId":"i","objectId":"root"}}),json!({"key":"denied","role":"object","target":{"kind":"ref","imageId":"i","objectId":"denied"}})]}},"versionToken":"opaque-project"})
+                } else if let Some(record) = state.theme.get(object) {
+                    record.clone()
                 } else {
                     json!({"slots":if object=="root" {json!({"title":{"kind":"text","value":"Root record"},"child":{"kind":"ref","imageId":"i","objectId":state.child}})} else {json!({"title":{"kind":"text","value":format!("Record {object}")}})},"indexed":[],"versionToken":"opaque-object"})
                 };
@@ -133,6 +175,9 @@ impl Fixture {
     }
     fn reads(&self) -> Vec<String> {
         self.data.lock().unwrap().reads.clone()
+    }
+    fn primary(&self, color: &str) {
+        self.data.lock().unwrap().theme.get_mut(&token_id("text.primary")).unwrap()["slots"]["value"]["value"] = json!(color);
     }
 }
 impl Drop for Fixture {
@@ -236,6 +281,22 @@ fn text(root: &gtk4::Box) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+fn tool(pane: &gtk4::Box) -> gtk4::Widget {
+    let mut all = vec![];
+    widgets(pane.upcast_ref(), &mut all);
+    all.into_iter().find(|widget| widget.widget_name() == "lagrange-tool").unwrap()
+}
+fn rgb(widget: &gtk4::Widget) -> (u8, u8, u8) {
+    let color = widget.style_context().color();
+    let byte = |value: f32| (value * 255.0).round() as u8;
+    (byte(color.red()), byte(color.green()), byte(color.blue()))
+}
+fn neutral_disabled() -> gtk4::Box {
+    let plain = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    plain.set_widget_name("lagrange-tool");
+    plain.set_sensitive(false);
+    plain
+}
 fn close(viewer: &mut Viewer) {
     viewer.request_close();
     drive(viewer, |v| v.stopped().is_some());
@@ -252,17 +313,23 @@ fn real_gtk_viewer_and_existing_binary() {
         .build()
         .unwrap();
     let fixture = Fixture::new();
+    let (entered, release) = fixture.hold(&token_id("typography.ui.size"));
     let mut app = viewer(&rt, &fixture, locator());
     app.window().present();
+    drive(&mut app, |_| entered.try_recv().is_ok());
+    assert!(!app.ready());
+    assert!(app.surface_handles().is_none());
+    assert!(app.project_pane().first_child().is_none());
+    assert!(app.inspector_pane().first_child().is_none());
+    let mut expected = theme_reads();
+    assert_eq!(fixture.reads(), expected, "last dependency must complete before presentation/Project read");
+    release.send(()).unwrap();
     drive(&mut app, |v| v.ready() && v.window().is_mapped());
     assert!(text(&app.project_pane()).contains("Native Project"));
     let styles = app.style_control();
-    let stock = include_str!("../../../test/fixtures/theme/stock-tokens.json");
-    let styled = styles.set_resolved_tokens_json(false, stock.into());
-    app.tick();
-    rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), styled).await })
-        .expect("GTK style acknowledgment").unwrap();
-    assert_eq!(fixture.reads(), ["project"]);
+    expected.push("project".into());
+    assert_eq!(fixture.reads(), expected);
+    assert_eq!(rgb(&tool(&app.project_pane())), (17, 34, 51), "actual served non-stock Theme reaches GTK before ready");
     assert!(
         buttons(&app.inspector_pane()).is_empty(),
         "canonical empty inspector, no prefetch"
@@ -271,7 +338,8 @@ fn real_gtk_viewer_and_existing_binary() {
     drive(&mut app, |v| {
         text(&v.inspector_pane()).contains("Root record") && v.ready()
     });
-    assert_eq!(fixture.reads(), ["project", "root"]);
+    expected.push("root".into());
+    assert_eq!(fixture.reads(), expected);
     // Two panes emit before a pump: their arrival order must be preserved.
     buttons(&app.inspector_pane())[0].emit_clicked();
     buttons(&app.project_pane())[0].emit_clicked();
@@ -279,12 +347,19 @@ fn real_gtk_viewer_and_existing_binary() {
     drive(&mut app, |v| {
         v.ready() && v.pending_commands() == 0 && text(&v.inspector_pane()).contains("Root record")
     });
-    assert_eq!(fixture.reads(), ["project", "root", "b", "root"]);
+    expected.extend(["b".into(), "root".into()]);
+    assert_eq!(fixture.reads(), expected);
+    fixture.primary("#617283");
+    let idle_until = Instant::now() + Duration::from_millis(100);
+    drive(&mut app, |_| Instant::now() >= idle_until);
+    assert_eq!(fixture.reads(), expected, "a server edit alone starts no following or reread");
+    assert_eq!(rgb(&tool(&app.project_pane())), (17, 34, 51));
     let old_button = buttons(&app.inspector_pane())[0].clone();
     let before = app.surface_handles().unwrap();
     let (entered, release) = fixture.hold("project");
     app.enqueue_refresh();
     drive(&mut app, |_| entered.try_recv().is_ok());
+    assert_eq!(rgb(&tool(&app.project_pane())), (97, 114, 131), "Refresh acknowledges the changed Theme before its Project read");
     old_button.emit_clicked();
     app.tick(); // queue the old epoch while refresh is held
     fixture.data.lock().unwrap().child = "c".into();
@@ -296,9 +371,10 @@ fn real_gtk_viewer_and_existing_binary() {
         before,
         "refresh reuses surfaces"
     );
+    expected.extend(theme_reads());
+    expected.extend(["project".into(), "root".into()]);
     assert_eq!(
-        fixture.reads(),
-        ["project", "root", "b", "root", "project", "root"],
+        fixture.reads(), expected,
         "old event cannot read new target under reused key"
     );
     old_button.emit_clicked();
@@ -310,7 +386,7 @@ fn real_gtk_viewer_and_existing_binary() {
     app.tick();
     assert_eq!(
         fixture.reads(),
-        ["project", "root", "b", "root", "project", "root"],
+        expected,
         "destroyed widget queue is detached"
     );
     buttons(&app.inspector_pane())[0].emit_clicked();
@@ -324,19 +400,45 @@ fn real_gtk_viewer_and_existing_binary() {
             .contains("not authorized")
             && v.ready()
     });
-    fixture.data.lock().unwrap().deny = true;
+    let plain = neutral_disabled();
+    app.project_pane().set_sensitive(false);
+    let themed_disabled = rgb(&tool(&app.project_pane()));
+    assert_ne!(themed_disabled, rgb(plain.upcast_ref()), "disabled styling alone cannot stand in for withdrawal");
+    app.project_pane().set_sensitive(true);
+    let retained = tool(&app.project_pane());
+    let before_failure = fixture.reads().len();
+    fixture.data.lock().unwrap().deny_object = Some(token_id("text.primary"));
     app.enqueue_refresh();
     drive(&mut app, |v| {
-        !v.busy() && v.status_text().contains("Read failed")
+        !v.busy() && v.status_text().contains("Theme cannot be read")
     });
     assert!(!app.ready());
-    // A recoverable read failure keeps this adapter's control usable. It is
-    // terminal window/worker closure, not a read refusal, that retires it.
-    let restyled = styles.set_resolved_tokens_json(false, stock.into());
-    app.tick();
-    rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), restyled).await })
-        .expect("live style control after recoverable read failure").unwrap();
-    fixture.data.lock().unwrap().deny = false;
+    assert_eq!(app.surface_handles().unwrap(), before);
+    assert_eq!(tool(&app.project_pane()), retained, "failed Theme refresh neither destroys nor replaces the panes");
+    assert_eq!(rgb(&retained), rgb(plain.upcast_ref()));
+    assert_ne!(rgb(&retained), themed_disabled);
+    let dependency_reads = theme_reads();
+    let refused_at = dependency_reads.iter().position(|id| id == &token_id("text.primary")).unwrap();
+    assert_eq!(&fixture.reads()[before_failure..], &dependency_reads[..=refused_at], "no Project/selection reads after Theme denial");
+    fixture.data.lock().unwrap().deny_object = None;
+    app.enqueue_refresh();
+    drive(&mut app, |v| v.ready());
+    assert_eq!(rgb(&tool(&app.project_pane())), (97, 114, 131));
+    fixture.primary("malformed-color");
+    app.enqueue_refresh();
+    drive(&mut app, |v| !v.busy() && v.status_text().contains("Theme cannot be read"));
+    assert_eq!(rgb(&tool(&app.project_pane())), rgb(plain.upcast_ref()), "malformed readable data also withdraws");
+    assert_eq!(app.surface_handles().unwrap(), before);
+    fixture.primary("#3c4d5e");
+    app.enqueue_refresh();
+    drive(&mut app, |v| v.ready());
+    assert_eq!(rgb(&tool(&app.project_pane())), (60, 77, 94));
+    fixture.data.lock().unwrap().deny_project = true;
+    app.enqueue_refresh();
+    drive(&mut app, |v| !v.busy() && v.status_text().contains("Read failed"));
+    assert!(!app.ready());
+    assert_eq!(app.surface_handles().unwrap(), before);
+    fixture.data.lock().unwrap().deny_project = false;
     fixture.data.lock().unwrap().name = "Fresh Project".into();
     app.enqueue_refresh();
     drive(&mut app, |v| {
@@ -385,13 +487,73 @@ fn real_gtk_viewer_and_existing_binary() {
     drive(&mut selected, |v| v.ready());
     assert!(text(&selected.inspector_pane()).contains("Root record"));
     close(&mut selected);
-    fixture.data.lock().unwrap().deny = true;
-    let mut denied = viewer(&rt, &fixture, locator());
-    denied.window().present();
-    drive(&mut denied, |v| !v.busy());
-    assert!(denied.status_text().contains("Read failed"));
-    close(&mut denied);
-    fixture.data.lock().unwrap().deny = false;
+    // Initial failures retain the one composition; repeated explicit retries
+    // must not destroy/reopen its terminal style control or duplicate panes.
+    for malformed in [false, true] {
+        if malformed { fixture.primary("invalid-initial"); }
+        else { fixture.data.lock().unwrap().deny = true; }
+        let mut initial = viewer(&rt, &fixture, locator());
+        initial.window().present();
+        drive(&mut initial, |v| !v.busy());
+        assert!(initial.status_text().contains("Theme cannot be read"));
+        assert!(initial.project_pane().first_child().is_none());
+        assert!(initial.inspector_pane().first_child().is_none());
+        initial.enqueue_refresh();
+        drive(&mut initial, |v| !v.busy() && v.pending_commands() == 0);
+        assert!(!initial.ready());
+        fixture.data.lock().unwrap().deny = false;
+        fixture.primary("#112233");
+        initial.enqueue_refresh();
+        drive(&mut initial, |v| v.ready());
+        assert_eq!(rgb(&tool(&initial.project_pane())), (17, 34, 51));
+        assert!(initial.inspector_pane().first_child().unwrap().next_sibling().is_none());
+        close(&mut initial);
+    }
+    fixture.data.lock().unwrap().deny_project = true;
+    let mut retry_locator = locator();
+    retry_locator.member_key = Some("root".into());
+    let mut project_retry = viewer(&rt, &fixture, retry_locator);
+    project_retry.window().present();
+    drive(&mut project_retry, |v| !v.busy());
+    assert!(project_retry.status_text().contains("Read failed"));
+    project_retry.enqueue_refresh();
+    drive(&mut project_retry, |v| !v.busy() && v.pending_commands() == 0);
+    fixture.data.lock().unwrap().deny_project = false;
+    project_retry.enqueue_refresh();
+    drive(&mut project_retry, |v| v.ready());
+    assert!(text(&project_retry.inspector_pane()).contains("Root record"), "explicit member remains pending across failed initial Project reads");
+    assert!(project_retry.inspector_pane().first_child().unwrap().next_sibling().is_none());
+    close(&mut project_retry);
+    // Retirement while an initial dependency is held fences the actual guest
+    // traversal. A late HTTP response cannot apply style or resurrect views.
+    let (entered, release) = fixture.hold(CATALOG);
+    let mut held = viewer(&rt, &fixture, locator());
+    held.window().present();
+    drive(&mut held, |_| entered.try_recv().is_ok());
+    held.request_close();
+    drive(&mut held, |v| v.stopped().is_some());
+    release.send(()).unwrap();
+    held.join_stopped().unwrap();
+    assert!(held.project_pane().first_child().is_none());
+    assert!(held.inspector_pane().first_child().is_none());
+    assert!(!held.ready());
+    held.window().destroy();
+    // Both apply and withdrawal rejection are terminal, even when canonical
+    // composition/actor teardown subsequently completes successfully.
+    for withdrawal in [false, true] {
+        let mut failed = viewer(&rt, &fixture, locator());
+        failed.window().present();
+        drive(&mut failed, |v| v.ready());
+        drop(failed.style_control().retire());
+        fixture.data.lock().unwrap().deny = withdrawal;
+        failed.enqueue_refresh();
+        drive(&mut failed, |v| v.stopped().is_some());
+        assert_eq!(failed.stopped(), Some(false));
+        assert!(!failed.ready());
+        assert!(failed.join_stopped().is_err(), "successful teardown cannot erase terminal operation failure");
+        failed.window().destroy();
+        fixture.data.lock().unwrap().deny = false;
+    }
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let unreachable = format!("http://{}", probe.local_addr().unwrap());
     drop(probe);
@@ -406,7 +568,7 @@ fn real_gtk_viewer_and_existing_binary() {
     let mut offline = Viewer::new(locator(), &unreachable, transport, rt.handle().clone()).unwrap();
     offline.window().present();
     drive(&mut offline, |v| !v.busy() && v.window().is_mapped());
-    assert!(offline.status_text().contains("Read failed"));
+    assert!(offline.status_text().contains("Theme cannot be read"));
     close(&mut offline);
     binary(&fixture);
 }
@@ -462,8 +624,10 @@ fn binary(fixture: &Fixture) {
         "{\"event\":\"native-viewer-ready\"}",
         "actual binary signals only after requested navigation and mapped GTK window"
     );
-    assert_eq!(&fixture.reads()[reads_before..], ["project", "root"],
-        "hostile-locale actual executable uses the ordinary member activation path");
+    let mut expected = theme_reads();
+    expected.extend(["project".into(), "root".into()]);
+    assert_eq!(&fixture.reads()[reads_before..], expected,
+        "hostile-locale actual executable reads exactly the catalog dependencies and explicitly requested root");
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
     let limit = Instant::now() + Duration::from_secs(9);
     let status = loop {

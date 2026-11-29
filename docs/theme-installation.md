@@ -100,7 +100,39 @@ conflicts, partial resume, catalog preservation/refusal and ordinary startup
 without provisioning. The generic read binding is installed directly; no
 kernel or probe class is introduced for these proofs. These are direct reads,
 not DOM/GTK appearance acceptance. Explicit inheritance and authorized traversal
-are now proven separately by ThemeResolver. Portable provisioning, per-principal preference selection, authorized
-creation and live Theme observation remain separate work. T4 implements static
+are proven separately by ThemeResolver. Per-principal preference selection and
+authorized creation remain separate work; live authorized following is described
+in [Theme following](theme-live.md). T4 implements static
 renderer-native DOM/GTK appearance from resolved tokens independently of these
 provisioning tests (see [Theme appearance](theme-appearance.md)).
+
+## Fresh native development image
+
+The native cluster deployment consumes this unchanged installer through
+`demo-environment.js`. A mechanical provisioning-port delegate records only
+successful returned object ids (including exact replay) for the deployment's
+exact read grants. It forwards Shapes, objects, seed flags, constructors and
+failures unchanged. Shapes never become object-read grants and no stock-id list
+is copied into deployment policy.
+
+After complete stock installation, this fresh-image delegate installs
+`development/themes/native/v1` (`Native development`) with its base taken from
+the actual catalog default, plus one ordinary override at
+`development/themes/native/v1/tokens/text.primary`. It deliberately changes the
+catalog's default to that derived Theme before issuing authority, serving reads
+or taking the baseline snapshot. The stock list and release graph are unchanged.
+The Project exposes the catalog with key `environment-catalog`, role `environment`.
+
+The ordinary demo foreground is deterministic installation data derived from the
+exact launch nonce. Accepted nonces are nonempty strings of at most 256 UTF-8
+bytes: interactive UUIDs, sixteen-hex harness values and bounded manual Unicode
+labels all remain valid without trimming or case normalization. The first three
+SHA-256 hex digits produce `#2${hex[0]}3${hex[1]}4${hex[2]}`, so RGB channels
+lie in 32–47, 48–63 and 64–79. Only 4,096 colors are possible; distinct nonces can collide.
+No authentication or identity guarantee follows from this projection.
+
+This creates a real derived dataset and a future edit target, not a user mutation
+capability. The current viewer is read-only. Retained reopening must not invoke
+this fresh-install delegate or reset the user's catalog/token choices. Missing
+public Images graph support fails explicitly; normal viewer reads never install
+or substitute a palette.

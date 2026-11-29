@@ -22,9 +22,17 @@ pub struct Locator {
     pub member_key: Option<String>,
 }
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Handles {
     project: String,
     inspector: String,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum OperationResult {
+    Ready { handles: Handles },
+    ThemeFailed,
+    ReadFailed,
 }
 enum Command {
     Refresh,
@@ -50,7 +58,7 @@ impl InputQueue {
     }
 }
 enum Event {
-    Completed(Result<Handles, ()>),
+    Completed(Result<OperationResult, ()>),
     Stopped(bool),
 }
 
@@ -72,6 +80,7 @@ pub struct Viewer {
     ready: bool,
     closing: bool,
     stopped: Option<bool>,
+    failed: bool,
     discarded: usize,
 }
 impl Viewer {
@@ -165,12 +174,13 @@ impl Viewer {
                 let sender = actor.clone_sender();
                 let open = format!(r#"(async () => {{
                   if (!globalThis.__nativeSession) {{
-                    const {{openNativeViewer}} = await import('native/viewer-session');
-                    globalThis.__nativeSession = await openNativeViewer({{...{config},rendererAdapter:__viewerRenderer}});
-                  }} else {{ await __nativeSession.refresh(); }}
-                  return __nativeSession.handles();
+                    const {{createNativeViewer}} = await import('native/viewer-session');
+                    globalThis.__nativeSession = createNativeViewer({{...{config},rendererAdapter:__viewerRenderer,nativeStyle:__viewerStyle}});
+                  }}
+                  return __nativeSession.refresh();
                 }})()"#);
                 let mut next = Some(open.clone());
+                let mut failed = false;
                 loop {
                     if *closing.borrow() { break; }
                     if let Some(source) = next.take() {
@@ -180,7 +190,8 @@ impl Viewer {
                             _ = closing.changed() => break,
                             result = operation => result.ok().and_then(|text| serde_json::from_str(&text).ok()).ok_or(()),
                         };
-                        if notify.send(Event::Completed(result)).is_err() { break; }
+                        failed = result.is_err();
+                        if notify.send(Event::Completed(result)).is_err() || failed { break; }
                     }
                     let command = tokio::select! {
                         biased;
@@ -199,7 +210,7 @@ impl Viewer {
                 drop(styles.retire());
                 let teardown = sender.eval_async("(async () => { await globalThis.__nativeSession?.close(); return null; })()");
                 let (teardown, outcome) = tokio::join!(teardown, actor.shutdown_within(Duration::from_secs(5)));
-                let _ = notify.send(Event::Stopped(teardown.is_ok() && outcome == ShutdownOutcome::Clean));
+                let _ = notify.send(Event::Stopped(!failed && teardown.is_ok() && outcome == ShutdownOutcome::Clean));
             });
         }).map_err(|_| "Cannot start native viewer session")?;
         Ok(Self {
@@ -220,6 +231,7 @@ impl Viewer {
             ready: false,
             closing: false,
             stopped: None,
+            failed: false,
             discarded: 0,
         })
     }
@@ -304,7 +316,7 @@ impl Viewer {
                         continue;
                     }
                     match result {
-                        Ok(handles) => {
+                        Ok(OperationResult::Ready { handles }) => {
                             let mounted = self
                                 .renderer
                                 .adapter()
@@ -315,6 +327,7 @@ impl Viewer {
                                         .mount_gtk_surface(&handles.inspector, &self.inspector)
                                 });
                             if mounted.is_err() {
+                                self.failed = true;
                                 self.request_close();
                                 continue;
                             }
@@ -325,7 +338,7 @@ impl Viewer {
                             self.inspector.set_sensitive(true);
                             self.status.set_text("Connected · Read only");
                         }
-                        Err(()) => {
+                        Ok(failure @ (OperationResult::ThemeFailed | OperationResult::ReadFailed)) => {
                             self.ready = false;
                             {
                                 let mut input = self.queue.borrow_mut();
@@ -334,15 +347,22 @@ impl Viewer {
                             }
                             self.project.set_sensitive(false);
                             self.inspector.set_sensitive(false);
-                            self.status.set_text(
-                                "Read failed or access denied. Use Refresh to reconnect.",
-                            );
+                            self.status.set_text(match failure {
+                                OperationResult::ThemeFailed => "Theme cannot be read or is invalid. Use Refresh to retry.",
+                                _ => "Read failed or access denied. Use Refresh to reconnect.",
+                            });
+                        }
+                        Err(()) => {
+                            self.failed = true;
+                            self.status.set_text("Native viewer failed.");
+                            self.request_close();
                         }
                     }
                 }
                 Event::Stopped(clean) => {
                     self.renderer.retire_styles();
-                    self.stopped = Some(clean);
+                    self.stopped = Some(clean && !self.failed);
+                    if !clean { self.request_close(); }
                     self.ready = false;
                     self.busy = false;
                     let _ = self.renderer.adapter().destroy_all();
@@ -364,6 +384,7 @@ impl Viewer {
                 }
             }
             if self.commands.try_send(command).is_err() {
+                self.failed = true;
                 self.request_close();
                 return;
             }

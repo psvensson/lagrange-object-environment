@@ -16,6 +16,7 @@ const provenance = {backend: 'lagrange', durable: true, lagrangeVersion: selecti
   lagrangeRevision: selection.revision, expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection};
 const graph = {descriptor: {name: 'Project', members: ['root', 'denied']}, project: {id: 'project'},
   root: {id: 'root'}, target: {id: 'target'},
+  records: [{id: 'environment/catalog'}, {id: 'development/themes/native/v1/tokens/text.primary', value: '#223c4f'}],
   history: Array.from({length: 600}, (_, index) => ({index, value: 'complete-history'.repeat(5)}))};
 function deferred() {
   let resolve, reject;
@@ -290,7 +291,9 @@ test('a wrong unauthenticated status and rejecting body cancellation preserve th
   assert.equal(f.state.cliStarts, 0); assert.equal(f.failures.length, 1);
 });
 
-for (const after of [{...graph, history: graph.history.slice(1)}, {...graph, target: {id: 'changed'}}]) {
+for (const after of [{...graph, history: graph.history.slice(1)}, {...graph, target: {id: 'changed'}},
+  {...graph, records: graph.records.slice(1)},
+  {...graph, records: graph.records.map((record, index) => index === 1 ? {...record, value: '#112233'} : record)}]) {
   test('a changed record or any missing history entry fails the independent full reread', {timeout: 5000}, async (t) => {
     const f = await fixture(t, {after}); await f.start();
     const status = await f.owner.closed; assert.equal(status.code, 1);

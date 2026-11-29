@@ -2,8 +2,9 @@
 
 `NativeStylePort` (`hosts/linux/src/js_env/native_style_port.rs`) owns the
 interaction from a JavaScript host style request to GTK application or
-withdrawal. Bead `0k7.5` supplies this bridge. Production catalog selection,
-remote observation and native Session lifecycle adoption remain separate.
+withdrawal. Bead `0k7.5` supplies this bridge. Native viewer composition now uses
+it for static image-catalog selection on startup and explicit Refresh (top.1).
+Remote observation and native Session lifecycle adoption remain separate.
 
 The bridge accepts only an already resolved scalar token array or explicit null.
 `ThemeResolver` owns all reads, authorization context, inheritance and following.
@@ -117,8 +118,11 @@ renderer operations keep their existing behavior after DestroyAll, but a fresh
 style lifetime requires a fresh host/control.
 
 The production viewer installs the separate control as `__viewerStyle` and
-connects these retirement paths. Its current session does not read/select a
-Theme or start following. Browser `SessionThemeLifecycle` still requires a
+connects these retirement paths. Its retained composition resolves the actual
+image catalog through ordinary remote reads and awaits apply/withdrawal before
+reporting an operation result. Recoverable initial catalog/Project failures keep
+that composition; terminal teardown alone destroys it. It starts no following.
+Browser `SessionThemeLifecycle` still requires a
 synchronous style setter: this asynchronous control cannot be passed to it or
 wrapped to conceal its Promise. Future native adoption must explicitly use
 acknowledgments and coordinate follow retirement with the existing Compositor.

@@ -22,9 +22,28 @@ The separately retained published-package proof remains blocked before image
 creation by the historical Lagrange startup defect.
 
 The deployment installs a fresh demonstration graph through public Images APIs.
-Its operator can read the Project, `root`, and `target`; the `denied` member
-retains its independent authorization check. Credentials and authority remain in
-the service and native transport.
+Its operator can read the Project, `root`, `target`, and the successfully
+provisioned Environment objects; the `denied` member retains its independent
+authorization check. Credentials and authority remain in the service and native
+transport.
+
+The canonical EnvironmentProvisioner installs the stock Theme. Fresh demo setup
+then installs `development/themes/native/v1`, named `Native development`, with
+one `text.primary` override at `development/themes/native/v1/tokens/text.primary`,
+and deliberately selects it in `environment/catalog` before serving. The stock
+graph is unchanged. The foreground is a bounded dark color derived from the
+launch nonce; different nonces can share a color. The ordinary Project member
+`environment-catalog` opens the catalog, and its Theme/token references use the
+same inspector navigation as application objects.
+
+Startup and explicit Refresh resolve the actual catalog through authorized reads
+and await native styling before readiness. No member is selected automatically.
+A missing, denied or malformed Theme withdraws styling, reports a fixed nonready
+status and allows Refresh to retry. Server changes become visible on explicit
+Refresh; remote following, profile selection and user edits are separate work.
+This appearance applies to semantic tool panes, not unrelated desktop chrome.
+The launcher creates a fresh image. A future retained reopening path must not
+reinstall this derived default or reset customization.
 
 ## Runtime choices
 

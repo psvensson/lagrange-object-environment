@@ -39,6 +39,38 @@ its own `caf72f2` identity. Manifest admission checks each selected version
 independently: source `0.4.2` and published package `0.4.0`. Tagged runtime
 selection, exact revision and Images pairing remain required in both lanes.
 
+## Static catalog appearance acceptance (top.1)
+
+The current production deployment installs the unchanged canonical Environment
+stock through the public graph port, then one ordinary development derived Theme
+and foreground override. Its deliberate catalog-default update completes before
+exact receipt-derived read grants, service readiness and the baseline snapshot.
+The Project includes the ordinary `environment-catalog` member. See
+[the fresh installation contract](../theme-installation.md#fresh-native-development-image)
+for identities, nonce bounds and the no-reset rule for later retained reopening.
+
+The existing source journey now requires actual GTK appearance equal to the
+independently stored override. The Rust action test reads the baseline's complete
+public `records`, checks the selected derived/base/token graph, and parses its
+stored lowercase hex leaf to RGB. That leaf must differ from the stored stock
+foreground; no expected color comes from production resolver output or the nonce
+projection. Ordinary catalog -> selected Theme -> token navigation exposes the
+same data. The separately mapped actual CLI still requests only `--member root`.
+
+Revocation does not fabricate a live notification. A subsequent ordinary member
+read demonstrates denial, and explicit Refresh must fail the catalog read and
+acknowledge null withdrawal. The test compares the retained pane with an unthemed
+control in the same disabled state and proves their themed colors differed in
+that state beforehand. Disabling stale themed widgets cannot satisfy this proof.
+
+Both independent snapshots include deterministic id-sorted public
+`images.listRecords` output and complete public history from revision zero,
+alongside the existing Project/root/target/descriptor records. Complete equality,
+the two-file 1 MiB bounds, source re-admission and clean owned closure remain
+required. These are prospective exact-head requirements for this feature;
+historical accepted runs below did not prove catalog appearance. No new palette
+fixture, backend fallback, private IPC command or longer deadline is introduced.
+
 ## Source admission and topology
 
 [`runtime-selection.js`](../../examples/native-cluster/runtime-selection.js)
