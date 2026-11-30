@@ -52,17 +52,26 @@ For live Theme activation the composition supplies one bound function,
 `openObservation({imageId, signal})`. The local composition binds
 `adapter.openObservation({imageId, authority, blockId, signal, intervalMs})`
 to the actual authority and installed observation Block. Admission checks the
-context with its issuing service and validates the Block through
-`bindObservation`. Each acquisition owns a private bounded feed. Every pull
-executes under that context. The optional local empty-pull interval must be
+context with its issuing service and selects the installed immutable local
+observation Block/code representation through the adapter's shared target
+check. Both local entrypoints admit the lease only after the actual authorized
+empty-cursor activation; the Images executor owns descriptor and callable ABI
+validation before history access. Server pre-listen `bindObservation` still
+uses the required public parser/interface checks without executing the Block.
+Both share the target selection and pull implementation; neither a private
+Images import nor an optional-helper fallback is needed. Each acquisition owns
+a private bounded feed. Every pull executes under that context. The optional local empty-pull interval must be
 finite and nonnegative and defaults to 50 ms. An authenticated remote
 composition passes its adapter's opener directly.
 
 Both acquisitions return the same frozen lease and reuse the same feed
 implementation. Local acquisition requires an initial empty event list and a
 nonempty high-water cursor. Successful lease batches require nonempty result
-and event cursors. An abort during a local binding check or pull retires
-the consumer promptly. Already dispatched Images work can still settle later.
+and event cursors. An abort during local target selection or a prepared
+invocation retires the consumer promptly and prevents additional admission reads
+or a new executor dispatch after the stop fence. Bound pulls verify the prepared
+activation against the selected Block/code identities. Already dispatched Images
+work can still settle later.
 
 ### The normalized Change
 

@@ -299,7 +299,11 @@ function createThemeResolver({readObject} = {}) {
         // The lease may reject with the same failure already reported.
         if ((!failure || error !== failure.error) && !errors.includes(error)) errors.push(error);
       }
-      if (failure && !initialized) throw failure.error;
+      if (failure && !initialized) {
+        if (errors.length === 0) throw failure.error;
+        throw new AggregateError([failure.error, ...errors], 'Theme startup and lease retirement failed',
+          {cause: failure.error});
+      }
       if (errors.length === 1) throw errors[0];
       if (errors.length) throw new AggregateError(errors, 'Theme reporting and lease retirement failed', {cause: errors[0]});
     }

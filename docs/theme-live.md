@@ -75,12 +75,19 @@ try {
 For an explicitly selected Theme, use `followTheme({themeRef, ...})` with the
 same read context, bound opener and callbacks. The follow handles are transient
 and return `{stop, signal, done}`. A failed initial read or failed initial
-render rejects the follow start. Later errors are passed to the required
+render rejects the follow start. If retirement also fails independently, the
+startup error remains the cause and first member of the reported AggregateError.
+Later errors are passed to the required
 `onError` callback, then follow terminates. No implicit fallback is attempted.
 
 The resolver acquires the lease **before** issuing the first authorized read.
 The adapter anchors the feed, retains metadata changes during that read and
 advances the opaque high-water cursor. Local leases each have a private feed.
+The local adapter selects the installed observation representation and waits for
+the actual authorized anchor (Images validates its own descriptor and ABI).
+The server separately performs its pre-listen installation validation; both
+use the same target selection and pull implementation. Cancellation prevents
+new local admission reads or executor dispatch after a held preparation settles.
 Remote leases share the feed of one authenticated connection. The resolver
 uses the same `changes` iterable in either case and obtains every token value
 from a fresh authorized read.

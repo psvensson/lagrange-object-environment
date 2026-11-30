@@ -77,6 +77,12 @@ production identity policy.
 The local adapter's `bindObservation({imageId, blockId})` returns a frozen,
 host-owned pull handle over the public observation binding. The HTTP host supplies
 that handle only the cursor and the actual authority selected for this request.
+Server pre-listen admission retains the full public parser/interface validation.
+The local lease path instead shares the immutable target/representation check
+and admits through its acknowledged authorized anchor, letting the actual Images
+executor validate the descriptor and ABI. This works through the pinned Node
+and portable public entrypoints without reproducing the ABI or relaxing the
+server contract. Bound pulls verify the prepared activation's target before dispatch.
 Observation remains metadata-only invalidation, followed by fresh authorized
 reads; receiving an event does not confer authority or certify a write's completion.
 

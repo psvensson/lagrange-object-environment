@@ -391,13 +391,20 @@ test('B1 a late handoff is stopped and its acknowledgment belongs to the origina
 test('B1 initial read failure retains its identity and waits for failed lease cleanup', async () => {
   const receipt = gate();
   const original = new Error('read failed first');
+  const cleanup = new Error('stop acknowledgment failed later');
   const f = makeFixture({beforeRead() { throw original; }, async onStop() {
     await receipt.pending;
-    throw new Error('stop acknowledgment failed later');
+    throw cleanup;
   }});
   const started = f.resolver.followCatalogDefault(f.options);
   let failed = false;
-  const outcome = assert.rejects(started, error => { failed = true; return error === original; });
+  const outcome = assert.rejects(started, error => {
+    failed = true;
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, original);
+    assert.deepEqual(error.errors, [original, cleanup]);
+    return true;
+  });
   await settleUntil(f.observation.stopped, 'initial failure stop request');
   assert.equal(failed, false);
   receipt.release();
