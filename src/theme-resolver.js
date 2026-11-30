@@ -93,8 +93,14 @@ function tokenRecord(record) {
   return Object.freeze({path, type, value: scalarValue(slots.value, type)});
 }
 
-function createThemeResolver({readObject, observe, observePull} = {}) {
+function createThemeResolver({readObject} = {}) {
   if (typeof readObject !== 'function') throw new TypeError('ThemeResolver requires an authorized readObject');
+
+  function readRecord(imageId, objectId, authority, blockId) {
+    return readObject({imageId, objectId,
+      ...(authority === undefined ? {} : {authority}),
+      ...(blockId === undefined ? {} : {blockId})});
+  }
 
   // One traversal owns BOTH semantic values and the private dependency set.
   // Shadowed token refs remain dependencies because they are still validated
@@ -117,7 +123,7 @@ function createThemeResolver({readObject, observe, observePull} = {}) {
       // only racing its finished result against the Session stop signal.
       assertFollowActive(signal);
       dependencies.add(ref.objectId);
-      const result = await readObject({imageId: ref.imageId, objectId: ref.objectId, authority, blockId});
+      const result = await readRecord(ref.imageId, ref.objectId, authority, blockId);
       assertFollowActive(signal);
       return result;
     };
@@ -154,9 +160,7 @@ function createThemeResolver({readObject, observe, observePull} = {}) {
       'Catalog default resolution requires an imageId');
     const dependencies = new Set([ENVIRONMENT_CATALOG_OBJECT_ID]);
     assertFollowActive(signal);
-    const catalog = projection(await readObject({
-      imageId, objectId: ENVIRONMENT_CATALOG_OBJECT_ID, authority, blockId,
-    }));
+    const catalog = projection(await readRecord(imageId, ENVIRONMENT_CATALOG_OBJECT_ID, authority, blockId));
     assertFollowActive(signal);
     requireTheme(hasKeys(catalog.slots, ENVIRONMENT_LAYOUT.catalog.names),
       'Invalid EnvironmentCatalog slots');
@@ -178,21 +182,11 @@ function createThemeResolver({readObject, observe, observePull} = {}) {
   // this owner; all values come from fresh authorized reads.
   const FOLLOW_STOPPED = Symbol('Theme follow stopped');
 
-  async function followResolved({imageId, readCurrent, authority, blockId,
-    observationBlockId, onUpdate, onError, intervalMs, signal} = {}) {
-    if (typeof observe !== 'function' || typeof observePull !== 'function') {
-      throw new TypeError('Theme follow requires ImageClientAdapter observe and observePull');
-    }
+  async function followResolved({imageId, readCurrent, openObservation, onUpdate, onError, signal}) {
+    if (typeof openObservation !== 'function') throw new TypeError('Theme follow requires a bound openObservation');
     requireTheme(typeof imageId === 'string' && imageId.length > 0, 'Theme follow requires imageId');
-    requireTheme(typeof blockId === 'string' && blockId.length > 0, 'Theme follow requires read blockId');
-    requireTheme(typeof observationBlockId === 'string' && observationBlockId.length > 0,
-      'Theme follow requires observation blockId');
     if (typeof onUpdate !== 'function' || typeof onError !== 'function') {
       throw new TypeError('Theme follow requires onUpdate and onError callbacks');
-    }
-    if (intervalMs !== undefined && (typeof intervalMs !== 'number'
-        || !Number.isFinite(intervalMs) || intervalMs < 0)) {
-      throw new TypeError('Theme follow intervalMs must be a finite nonnegative number');
     }
 
     const controller = new AbortController();
@@ -233,88 +227,102 @@ function createThemeResolver({readObject, observe, observePull} = {}) {
       }
     }
 
-    try {
-      const anchored = await whileActive(() => observePull({
-        imageId, afterCursor: '', authority, blockId: observationBlockId,
-      }));
-      if (anchored === FOLLOW_STOPPED) {
-        return Object.freeze({stop, signal: controller.signal, done: Promise.resolve()});
-      }
-      requireTheme(anchored && Array.isArray(anchored.events) && anchored.events.length === 0
-        && typeof anchored.cursor === 'string' && anchored.cursor.length > 0,
-      'Theme observation did not establish a live-follow cursor');
+    let lease, opening, failure;
+    let initialized = false;
+    let ready;
+    const startup = new Promise(resolve => { ready = resolve; });
 
-      let current = await whileActive(() => readCurrent(controller.signal));
-      if (current === FOLLOW_STOPPED) {
-        return Object.freeze({stop, signal: controller.signal, done: Promise.resolve()});
-      }
-      const initialized = await whileActive(() => onUpdate(current.resolved, null));
-      if (initialized === FOLLOW_STOPPED) {
-        return Object.freeze({stop, signal: controller.signal, done: Promise.resolve()});
-      }
-
-      const worker = (async () => {
-        let iterator;
-        try {
-          iterator = observe(imageId, {
-            authority, blockId: observationBlockId, afterCursor: anchored.cursor,
-            signal: controller.signal,
-            ...(intervalMs === undefined ? {} : {intervalMs}),
-          })[Symbol.asyncIterator]();
-          for (;;) {
-            const item = await whileActive(() => iterator.next());
-            if (item === FOLLOW_STOPPED) return;
-            if (item.done) throw new ThemeResolutionError('Theme observation ended unexpectedly');
-            const change = item.value;
-            // No numeric revision/cursor comparisons. This authorized feed
-            // contains only per-object metadata, never a stored record.
-            if (change?.kind !== 'object.put' || !current.dependencies.has(change.objectId)) continue;
-            const next = await whileActive(() => readCurrent(controller.signal));
-            if (next === FOLLOW_STOPPED) return;
-            const applied = await whileActive(() => onUpdate(next.resolved, change));
-            if (applied === FOLLOW_STOPPED) return;
-            current = next; // advance the dependency set only after a successful render
-          }
-        } catch (error) {
-          // Only an explicit stop is a clean cancellation. A lower layer may
-          // independently throw AbortError while this follow is still active;
-          // suppressing that error would silently strand the old Theme.
-          if (!controller.signal.aborted) await onError(error);
-        } finally {
-          stop();
-          // A stalled in-flight pull cannot postpone Session teardown.
-          // Its eventual completion/rejection remains terminally handled.
-          const closing = iterator?.return?.();
-          closing?.catch?.(() => {});
-        }
-      })();
-      worker.catch(() => {}); // callers can await done; never leak unhandled rejection
-      return Object.freeze({stop, signal: controller.signal, done: worker});
-    } catch (error) {
-      // Check BEFORE stop(): stop itself aborts the internal signal. An
-      // independently thrown lower AbortError during startup is a real error,
-      // not proof the Session asked to cancel the follow.
-      const wasStopped = controller.signal.aborted;
-      stop();
-      if (wasStopped) {
-        return Object.freeze({stop, signal: controller.signal, done: Promise.resolve()});
-      }
-      throw error; // failed initial read/render is never silently swallowed
+    function leaseEnded(error) {
+      if (controller.signal.aborted || failure) return;
+      failure = {error};
+      stop(); // Interrupt even a held initial read or host callback.
     }
+
+    async function acquire() {
+      lease = await openObservation({imageId, signal: controller.signal});
+      lease.done.then(
+        () => leaseEnded(new ThemeResolutionError('Theme observation ended unexpectedly')),
+        leaseEnded,
+      );
+    }
+
+    async function consume() {
+      await whileActive(() => (opening = acquire()));
+      let current = await whileActive(() => readCurrent(controller.signal));
+      if (current === FOLLOW_STOPPED) return;
+      if (await whileActive(() => onUpdate(current.resolved, null)) === FOLLOW_STOPPED) return;
+      if (controller.signal.aborted) return;
+      initialized = true;
+      ready();
+      const iterator = lease.changes[Symbol.asyncIterator]();
+      for (;;) {
+        const item = await whileActive(() => iterator.next());
+        if (item === FOLLOW_STOPPED) return;
+        if (item.done) throw new ThemeResolutionError('Theme observation ended unexpectedly');
+        const change = item.value;
+        if (change?.kind !== 'object.put' || !current.dependencies.has(change.objectId)) continue;
+        const next = await whileActive(() => readCurrent(controller.signal));
+        if (next === FOLLOW_STOPPED) return;
+        if (await whileActive(() => onUpdate(next.resolved, change)) === FOLLOW_STOPPED) return;
+        current = next;
+      }
+    }
+
+    async function retireLease() {
+      // A non-cooperative opener can hand over a lease after the stop fence.
+      // Join its handoff and receipt. Canonical openers cancel promptly even
+      // while an already-dispatched Images operation is still outstanding.
+      if (opening && !lease) await opening.catch(() => {});
+      if (lease) {
+        try { lease.stop(); } finally { await lease.done; }
+      }
+    }
+
+    async function run() {
+      try {
+        await consume();
+      } catch (error) {
+        if (!controller.signal.aborted) failure = {error};
+      }
+      if (!failure && !initialized) ready(); // stopped handle; done still owns retirement
+      // Release the subscription even if the host's error callback is held.
+      const retirement = retireLease();
+      retirement.catch(() => {});
+      const errors = [];
+      if (failure && initialized) {
+        try { await onError(failure.error); } catch (error) { errors.push(error); }
+      }
+      stop();
+      try {
+        await retirement;
+      } catch (error) {
+        // The lease may reject with the same failure already reported.
+        if ((!failure || error !== failure.error) && !errors.includes(error)) errors.push(error);
+      }
+      if (failure && !initialized) {
+        if (errors.length === 0) throw failure.error;
+        throw new AggregateError([failure.error, ...errors], 'Theme startup and lease retirement failed',
+          {cause: failure.error});
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'Theme reporting and lease retirement failed', {cause: errors[0]});
+    }
+
+    const done = run();
+    // Startup failures are reported after retirement. Active failures use
+    // onError; done also exposes a failed callback or retirement.
+    await Promise.race([startup, done]);
+    return Object.freeze({stop, signal: controller.signal, done});
   }
 
-  function followTheme({themeRef, authority, blockId, observationBlockId,
-    onUpdate, onError, intervalMs, signal} = {}) {
+  function followTheme({themeRef, authority, blockId, openObservation, onUpdate, onError, signal} = {}) {
     const selected = localRef(themeRef, themeRef?.imageId);
-    return followResolved({imageId: selected.imageId, authority, blockId,
-      observationBlockId, onUpdate, onError, intervalMs, signal,
+    return followResolved({imageId: selected.imageId, openObservation, onUpdate, onError, signal,
       readCurrent: signal => resolveThemeWithDependencies({themeRef: selected, authority, blockId, signal})});
   }
 
-  function followCatalogDefault({imageId, authority, blockId, observationBlockId,
-    onUpdate, onError, intervalMs, signal} = {}) {
-    return followResolved({imageId, authority, blockId,
-      observationBlockId, onUpdate, onError, intervalMs, signal,
+  function followCatalogDefault({imageId, authority, blockId, openObservation, onUpdate, onError, signal} = {}) {
+    return followResolved({imageId, openObservation, onUpdate, onError, signal,
       readCurrent: signal => resolveCatalogWithDependencies({imageId, authority, blockId, signal})});
   }
 

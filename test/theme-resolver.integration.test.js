@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
+import {createImageReadConnection} from '../src/image-read-connection.js';
+import {createImageReadService} from '../hosts/image-read-service/server.js';
+import {transport, deferred} from './support/image-read-service.js';
 import {
   Session, createThemeResolver, ThemeResolutionError, createEnvironmentProvisioner,
   createFakeRendererAdapter, createSessionThemeLifecycle,
 } from '../src/index.js';
-import {createImageClientAdapter, createImageProvisioningPort} from '../src/image-client-adapter.js';
+import {createImageClientAdapter, createImageProvisioningPort, createRemoteImageClientAdapter} from '../src/image-client-adapter.js';
 
 const runtimeUrl = process.env.LAGRANGE_IMAGES_URL
   ?? new URL('../../lagrange-images/src/runtime.js', import.meta.url).href;
@@ -94,22 +97,22 @@ async function setup(t, provision = true, withObservation = false, extraBindings
   const errors = [];
   const observationCalls = [];
   const consumedChanges = [];
-  const resolver = createThemeResolver({
-    observe(imageId, options) {
-      observationCalls.push({kind: 'follow', imageId, ...options});
-      return {async *[Symbol.asyncIterator]() {
-        for await (const change of adapter.observe(imageId, options)) {
+  function localFollow(authority, {blockId = BLOCK, observationBlockId = OBSERVATION_BLOCK} = {}) {
+    return {authority, blockId, async openObservation(request) {
+      assert.deepEqual(Object.keys(request).sort(), ['imageId', 'signal']);
+      const options = {...request, blockId: observationBlockId, authority, intervalMs: 10};
+      observationCalls.push(options);
+      const lease = await adapter.openObservation(options);
+      return Object.freeze({...lease, changes: {async *[Symbol.asyncIterator]() {
+        for await (const change of lease.changes) {
           yield change;
-          // The consumer requests the next event only after it finished this
-          // one. This is an event-processing barrier, not a second poller.
-          consumedChanges.push({authority: options.authority, change});
+          // The next demand acknowledges completion of semantic processing.
+          consumedChanges.push({authority, change});
         }
-      }};
-    },
-    observePull(request) {
-      observationCalls.push({kind: 'anchor', ...request});
-      return adapter.observePull(request);
-    },
+      }}});
+    }};
+  }
+  const resolver = createThemeResolver({
     async readObject(request) {
       calls.push(request);
       try { return await adapter.readObject(request); }
@@ -121,7 +124,7 @@ async function setup(t, provision = true, withObservation = false, extraBindings
   const allAuthority = async (except = []) => authorityFor((await runtime.images.listRecords(IMAGE))
     .map(record => record.id).filter(id => !except.includes(id)));
   const snapshot = async () => (await runtime.images.listRecords(IMAGE)).sort((a, b) => a.id < b.id ? -1 : 1);
-  return {runtime, adapter, resolver, calls, errors, observationCalls, consumedChanges,
+  return {runtime, adapter, resolver, calls, errors, localFollow, observationCalls, consumedChanges,
     authorityFor, allAuthority, snapshot};
 }
 
@@ -333,8 +336,7 @@ test('T5 real Images authorized observations update the live catalog and DesignT
     });
   };
   const follow = await f.resolver.followCatalogDefault({
-    imageId: IMAGE, authority, blockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
-    intervalMs: 10, onUpdate, onError: error => { errors.push(error); },
+    imageId: IMAGE, ...f.localFollow(authority), onUpdate, onError: error => { errors.push(error); },
   });
   t.after(() => follow.stop());
   assert.deepEqual(updates[0].resolved, {themeRef: ref(THEME), tokens: STOCK});
@@ -363,6 +365,67 @@ test('T5 real Images authorized observations update the live catalog and DesignT
   await follow.done;
   assert.deepEqual(errors, [], 'no alternate fetch or hidden fallback was needed');
 });
+
+for (const mode of ['local', 'remote']) {
+  test(`B1 ${mode} bound lease replays an actual write during the first authorized Theme traversal`, integration, async t => {
+    const f = await setup(t, true, true);
+    const authority = await f.allAuthority();
+    let adapter = f.adapter;
+    let options = f.localFollow(authority);
+    const controller = new AbortController();
+    const held = deferred(), release = deferred();
+    let connection, service, starting;
+    try {
+      if (mode === 'remote') {
+        const identity = Object.freeze({});
+        service = await createImageReadService({adapter, imageId: IMAGE,
+          objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
+          authenticateRequest: () => identity,
+          authorityForIdentity: received => { assert.equal(received, identity); return authority; },
+          principalForAuthority: context => f.runtime.authority.principalOf(context)});
+        const {port} = await service.listen();
+        connection = createImageReadConnection({authenticatedSession: true, imageId: IMAGE,
+          request: (body, {signal}) => transport(port, undefined, {signal, raw: JSON.stringify(body)})});
+        adapter = createRemoteImageClientAdapter({connection});
+        await connection.openSession();
+        options = {openObservation: adapter.openObservation};
+      }
+      let first = true;
+      const resolver = createThemeResolver({async readObject(request) {
+        if (mode === 'remote') assert.deepEqual(Object.keys(request).sort(), ['imageId', 'objectId']);
+        const record = await adapter.readObject(request);
+        if (request.objectId === stockToken('focus') && first) {
+          first = false;
+          held.resolve();
+          await release.promise;
+        }
+        return record;
+      }});
+      const updates = [], failures = [];
+      starting = resolver.followCatalogDefault({imageId: IMAGE, ...options, signal: controller.signal,
+        onUpdate(value, change) { updates.push({value, change}); },
+        onError(error) { failures.push(error); }});
+      await Promise.race([held.promise, starting.then(() => assert.fail('startup passed the held read'))]);
+      await putToken(f.runtime, stockToken('focus'), 'focus', 'color', text('#192837'));
+      release.resolve();
+      await starting;
+      await waitForThemeProof(() => updates.length >= 2 || failures.length, 'mutation during first traversal');
+      assert.deepEqual(failures, []);
+      assert.deepEqual(updates.map(({value}) => value.tokens.find(t => t.path === 'focus').value),
+        ['#b45a16', '#192837']);
+      assert.equal(updates[0].change, null);
+      assert.equal(updates[1].change.objectId, stockToken('focus'));
+      assert.deepEqual(Object.keys(updates[1].change).sort(), ['cursor', 'kind', 'objectId', 'type']);
+    } finally {
+      controller.abort();
+      release.resolve();
+      try { await (await starting)?.done; } finally {
+        connection?.close();
+        await service?.close();
+      }
+    }
+  });
+}
 
 function themeSession(resolver) {
   const renderer = createFakeRendererAdapter();
@@ -405,7 +468,7 @@ function assertSessionBindings(f, contexts) {
   }
   for (const [authority] of contexts) {
     assert.ok(f.calls.some(call => call.authority === authority));
-    assert.ok(f.observationCalls.some(call => call.kind === 'anchor' && call.authority === authority));
+    assert.ok(f.observationCalls.some(call => call.authority === authority));
   }
 }
 
@@ -434,14 +497,12 @@ test('T6 one real Images graph and resolver isolate a denied shadowed token from
   try {
     const permittedView = await openThemePane(permitted.lifecycle);
     const deniedView = await openThemePane(denied.lifecycle);
-    await permitted.lifecycle.start({selection, authority: permittedAuthority,
-      blockId: BLOCK, observationBlockId: OBSERVATION_BLOCK, intervalMs: 10});
+    await permitted.lifecycle.start({selection, ...f.localFollow(permittedAuthority)});
     assert.deepEqual(permitted.styles, [STOCK.map(token => token.path === 'accent'
       ? {...token, value: '#112233'} : token)]);
     // Resolve the SAME selected graph after the first Session has populated
     // its renderer. A result cached by image, Theme or principal would leak.
-    await assert.rejects(denied.lifecycle.start({selection, authority: deniedAuthority,
-      ...SECOND_BINDINGS, intervalMs: 10}), error => {
+    await assert.rejects(denied.lifecycle.start({selection, ...f.localFollow(deniedAuthority, SECOND_BINDINGS)}), error => {
       deniedFailure = error;
       assert.equal(error, f.errors.at(-1));
       assert.equal(error.name, 'AuthorityError');
@@ -513,7 +574,7 @@ for (const firstToClose of [0, 1]) {
         await fixture.lifecycle.start({
           selection: index === 0 ? {kind: 'catalog-default', imageId: IMAGE}
             : {kind: 'explicit', themeRef: ref(THEME)},
-          authority: authorities[index], ...bindings[index], intervalMs: 10,
+          ...f.localFollow(authorities[index], bindings[index]),
         });
         assert.deepEqual(fixture.styles, [STOCK]);
       }
@@ -530,7 +591,7 @@ for (const firstToClose of [0, 1]) {
       const liveView = live.lifecycle.compositor.liveView(views[liveIndex]);
       assert.ok(liveView);
       const closedObservation = f.observationCalls.find(call =>
-        call.kind === 'follow' && call.authority === authorities[firstToClose]);
+        call.authority === authorities[firstToClose]);
       assert.equal(closedObservation.signal.aborted, true);
 
       await putToken(f.runtime, stockToken('text.primary'), 'text.primary', 'color', text('#102030'));

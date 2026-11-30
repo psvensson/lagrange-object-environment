@@ -71,22 +71,22 @@ export async function open({rendererAdapter, nativeStyle, stock}) {
     const adapter = createImageClientAdapter({...api, ...runtime});
     const resolver = createThemeResolver({
       readObject(request) { reads.push(request.objectId); return adapter.readObject(request); },
-      observePull: request => adapter.observePull(request),
-      observe(image, options) {
-        return {async *[Symbol.asyncIterator]() {
-          for await (const change of adapter.observe(image, options)) {
-            changes.push({objectId: change.objectId, kind: change.kind});
-            yield change;
-          }
-        }};
-      },
     });
+    async function openObservation(options) {
+      const lease = await adapter.openObservation({...options, authority, blockId: 'observe', intervalMs: 1});
+      return Object.freeze({...lease, changes: {async *[Symbol.asyncIterator]() {
+        for await (const change of lease.changes) {
+          changes.push({objectId: change.objectId, kind: change.kind});
+          yield change;
+        }
+      }}});
+    }
     await compositor.openView({viewId: 'pane', viewDescriptor: {kind: 'canvas', width: 400, height: 250},
       presentationDescriptor: {kind: 'inspector', subject: ref('pane'), parameters: {
         fields: {title: text('Stored title')}, writable: ['title'], references: [ref('other')],
       }}});
     following = await resolver.followTheme({themeRef: ref('theme'), authority, blockId: 'read',
-      observationBlockId: 'observe', intervalMs: 1,
+      openObservation,
       async onUpdate({tokens}) { await nativeStyle.setResolvedTokens(tokens); updates++; },
       async onError(error) { await nativeStyle.setResolvedTokens(null); errors.push(error.name); },
     });

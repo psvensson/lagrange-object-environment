@@ -1123,14 +1123,28 @@ test('the restricted observation path never calls images.history (audit)', () =>
     'observation crosses the authorized image-observation-binding/v1 lane',
   );
 
-  // observe() (non-async body) must wire the lane through observePull.
-  const observeStart = source.indexOf('function observe(');
-  assert.notEqual(observeStart, -1, 'observe must exist');
-  const observeRest = source.slice(observeStart);
-  const observeNext = observeRest.slice(1).search(/\n  (async )?function \w+\(/);
-  const observeBody = observeNext === -1 ? observeRest : observeRest.slice(0, observeNext + 1);
-  assert.ok(observeBody.includes('observePull'), 'observe must poll through the authorized lane (observePull)');
-  assert.ok(!observeBody.includes('history'), 'observe must not touch the history stream');
+  // Audit the actual shared authorized helper, not a particular public wrapper.
+  // Stop at the closing brace at the adapter's function indentation; the
+  // following owner's comments are not part of this function body.
+  const bodyOf = (name) => {
+    const start = source.search(new RegExp('^  (?:async )?function ' + name + '\\(', 'm'));
+    assert.notEqual(start, -1, name + ' must exist');
+    const end = source.indexOf('\n  }\n', start);
+    assert.notEqual(end, -1, name + ' must have a complete body');
+    return source.slice(start, end + 4);
+  };
+  for (const name of ['observe', 'observePull', 'openObservation', 'bindObservation']) {
+    assert.ok(bodyOf(name).includes('pullObservation('),
+      name + ' must use the single authorized pull implementation');
+    assert.ok(!bodyOf(name).includes('images.history('),
+      name + ' must not touch the raw history stream');
+  }
+  const pull = bodyOf('pullObservation');
+  assert.ok(pull.includes('invocations.invokeBlock('), 'the shared pull must invoke the observation Block');
+  assert.ok(pull.includes('executor.execute(activation, {authority})'),
+    'the shared pull must execute the activation with the caller authority');
+  assert.ok(pull.includes('unpackCompositeValue('), 'the shared pull must decode the authorized lane result');
+  assert.ok(!pull.includes('images.history('), 'the shared pull must not touch the raw history stream');
 });
 
 // ---------------------------------------------------------------------------

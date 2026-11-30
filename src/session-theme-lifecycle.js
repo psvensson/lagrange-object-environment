@@ -131,10 +131,8 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
 
   function dispatchFollow(options) {
     if (closePromise) return null;
-    const {selection, authority, blockId, observationBlockId, intervalMs} = options ?? {};
-    const common = {authority, blockId, observationBlockId,
-      signal: controller.signal, onUpdate, onError: fail,
-      ...(intervalMs === undefined ? {} : {intervalMs})};
+    const {selection, authority, blockId, openObservation} = options ?? {};
+    const common = {authority, blockId, openObservation, signal: controller.signal, onUpdate, onError: fail};
     if (selection && !Array.isArray(selection) && Object.hasOwn(selection, 'kind')
         && Object.keys(selection).length === 2) {
       if (selection.kind === 'catalog-default' && Object.hasOwn(selection, 'imageId')) {
@@ -172,17 +170,25 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
       });
     retirement.catch(() => {});
 
-    const result = bootstrap.then(following => {
+    const result = bootstrap.then(async following => {
+      // A lease can terminate after the first accepted style, before this
+      // continuation sees the handle. Let the follow publish its actual error.
+      // A recorded startup failure must join retirement even if reporting
+      // triggered close. Only a clean caller-requested close may return
+      // cancellation promptly while the retirement receipt is still pending.
+      if (failureErrors || (following?.signal?.aborted && !closePromise)) await retirement;
       // A reporter-triggered close is cleanup AFTER the recorded failure; it
       // must not relabel that failure as caller-requested cancellation.
       if (failureErrors) throw followFailure;
       if (closePromise) throw new SessionThemeCancelledError();
       if (!initialized || following?.signal?.aborted) {
         fail(new Error('Theme follow did not establish an active initial style'));
+        await retirement;
         throw followFailure;
       }
-    }, error => {
+    }, async error => {
       fail(error);
+      await retirement;
       throw followFailure;
     });
     result.catch(() => {});

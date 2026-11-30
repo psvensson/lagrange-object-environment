@@ -869,9 +869,42 @@ function createImageClientAdapter(client) {
     });
   }
 
-  /** Admit one installed metadata-only observation capability. The public
-   * Images parser/interface own its grammar; per-call authority stays with
-   * the existing lane invocation, and binding admission reads no object data.
+  function checkObservationActive(signal) {
+    if (signal?.aborted) throw signal.reason;
+  }
+
+  // This is target selection, NOT a second Images descriptor/ABI parser.
+  // Both entrypoints have the public graph and invocation services. Only the
+  // server must validate the full installation before any authorized call.
+  async function selectObservationTarget({imageId, blockId, signal}) {
+    checkObservationActive(signal);
+    if (typeof imageId !== 'string' || !imageId || typeof blockId !== 'string' || !blockId) {
+      throw new TypeError('observation requires an image and Block identity');
+    }
+    const block = await images.getBlock(imageId, blockId);
+    checkObservationActive(signal);
+    if (!block || block.kind !== 'block' || block.imageId !== imageId || block.id !== blockId
+        || block.environment !== null || block.code?.kind !== 'ref'
+        || block.code.imageId !== imageId || typeof block.code.objectId !== 'string'
+        || !block.code.objectId) {
+      throw new TypeError('observation requires a local Block with no lexical environment');
+    }
+    const codeId = block.code.objectId;
+    const artifact = await images.getCodeArtifact(imageId, codeId);
+    checkObservationActive(signal);
+    if (!artifact || artifact.imageId !== imageId || artifact.id !== codeId) {
+      throw new TypeError('observation binding must belong to its target image');
+    }
+    if (artifact.kind !== 'code-artifact' || artifact.representation !== 'image-observation-binding/v1') {
+      throw new TypeError('observation requires an image-observation-binding/v1 code artifact');
+    }
+    return Object.freeze({imageId, blockId, codeId, artifact});
+  }
+
+  /** Server pre-listen admission: Images' public parser/interface validate
+   * the installation without invoking it or reading application records.
+   * Local acquisition instead obtains an acknowledged, authorized anchor;
+   * both paths use the same target selection and invocation mechanics.
    */
   async function bindObservation({imageId, blockId}) {
     const {parseImageObservationBindingArtifact, resolveCallableInterface, assertObservationInterface} = client;
@@ -880,21 +913,12 @@ function createImageClientAdapter(client) {
     })) {
       if (typeof helper !== 'function') throw new TypeError('observation requires public Images helper: ' + name);
     }
-    const block = await images.getBlock(imageId, blockId);
-    if (!block || block.imageId !== imageId || block.id !== blockId
-        || block.environment !== null || block.code?.kind !== 'ref'
-        || block.code.imageId !== imageId) {
-      throw new TypeError('observation requires a local Block with no lexical environment');
-    }
-    const artifact = await images.getCodeArtifact(imageId, block.code.objectId);
-    if (!artifact || artifact.imageId !== imageId || artifact.id !== block.code.objectId) {
-      throw new TypeError('observation binding must belong to its target image');
-    }
-    parseImageObservationBindingArtifact(artifact);
-    const {descriptor} = await resolveCallableInterface(images, artifact, 'observation');
+    const target = await selectObservationTarget({imageId, blockId});
+    parseImageObservationBindingArtifact(target.artifact);
+    const {descriptor} = await resolveCallableInterface(images, target.artifact, 'observation');
     assertObservationInterface(descriptor);
     return Object.freeze({imageId,
-      pull: ({afterCursor, authority}) => observePull({imageId, afterCursor, authority, blockId}),
+      pull: ({afterCursor, authority}) => pullObservation({imageId, afterCursor, authority, blockId}, target),
     });
   }
 
@@ -1294,16 +1318,33 @@ function createImageClientAdapter(client) {
    * kebab-case `object-id` is renamed to `objectId` here; nothing else is
    * added or interpreted (the cursor is never parsed, only passed back).
    */
-  async function observePull({imageId, afterCursor, authority, blockId}) {
+  async function pullObservation({imageId, afterCursor, authority, blockId}, target, signal) {
+    checkObservationActive(signal);
     if (typeof afterCursor !== 'string') {
       throw new TypeError('observePull requires an opaque afterCursor string');
     }
     const types = normalizeTypeDeclarations(OBSERVATION_TYPE_DECLARATIONS);
     const activation = await invocations.invokeBlock(objectRef(imageId, blockId), [textValue(afterCursor)]);
+    checkObservationActive(signal);
+    if (target) {
+      // The pinned public graph makes Block and code identities insert-only
+      // (sweep leaves a tombstone). The executor revalidates their relation.
+      // Refuse a mismatched prepared activation BEFORE any executor runs.
+      const matches = (ref, id) => ref?.kind === 'ref'
+        && ref.imageId === target.imageId && ref.objectId === id;
+      if (activation?.kind !== 'activation-request'
+          || !matches(activation.block, target.blockId)
+          || !matches(activation.code, target.codeId)
+          || activation.environment !== null || activation.receiver !== null
+          || activation.dispatch !== null) {
+        throw new TypeError('prepared observation activation does not match its installed target');
+      }
+    }
     const packed = await executor.execute(activation, {authority});
+    checkObservationActive(signal);
     const result = unpackCompositeValue(packed, 'obs-result', types);
     return Object.freeze({
-      events: Object.freeze((result.events ?? []).map((event) => Object.freeze({
+      events: Object.freeze(result.events.map((event) => Object.freeze({
         objectId: event['object-id'],
         kind: event.kind,
         cursor: event.cursor,
@@ -1312,8 +1353,12 @@ function createImageClientAdapter(client) {
     });
   }
 
+  function observePull(request) {
+    return pullObservation(request);
+  }
+
   /**
-   * The environment's single user-facing live-observation seam (substrate ADR
+   * Explicit local observation iterator (substrate ADR
    * 0070; supersedes env ADR 0009's raw-history feed for restricted
    * principals). Returns an async iterable of METADATA-ONLY invalidations
    * {type, kind, objectId, cursor}: an event means "an object you may
@@ -1335,11 +1380,38 @@ function createImageClientAdapter(client) {
       throw new TypeError('observe requires the observation lane blockId');
     }
     return observeChanges({
-      poll: (cursor) => observePull({imageId, afterCursor: cursor, authority, blockId}),
+      poll: (cursor) => pullObservation({imageId, afterCursor: cursor, authority, blockId}, undefined, signal),
       afterCursor,
       signal,
       intervalMs,
     });
+  }
+
+  // A local lease has one activation context. Select its immutable target
+  // inside the cancellable opening. The actual Images observation executor
+  // validates the binding descriptor/interface before scanning the history;
+  // the successful empty anchor is the admission receipt in BOTH local hosts.
+  function openObservation({imageId, authority, blockId, signal, intervalMs, ...extra} = {}) {
+    if (typeof imageId !== 'string' || !imageId || typeof blockId !== 'string' || !blockId
+        || authority == null || Object.keys(extra).length) {
+      throw new TypeError('Local observation requires an image, authority and observation Block');
+    }
+    let target;
+    const feed = createSharedObservationFeed({intervalMs, async poll(afterCursor, {signal}) {
+      checkObservationActive(signal);
+      if (!target) {
+        // The empty anchor scans no visible events. Check context provenance
+        // with its issuing service even then; the principal grants nothing.
+        authorityService.principalOf(authority);
+        target = await selectObservationTarget({imageId, blockId, signal});
+      }
+      const result = await pullObservation({imageId, blockId, afterCursor, authority}, target, signal);
+      if (afterCursor === '' && result.events.length !== 0) {
+        throw new TypeError('Local observation requires an empty anchor');
+      }
+      return result;
+    }});
+    return feed.open({signal});
   }
 
   async function dispatch(command, subject, {authority = null, context = {}} = {}) {
@@ -1384,6 +1456,7 @@ function createImageClientAdapter(client) {
     readObject,
     authorizedReadObject,
     resolveAssetBytes,
+    openObservation,
     observe,
     observePull,
     dispatch,

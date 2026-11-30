@@ -22,8 +22,11 @@ function deferred() {
 
 // Test-only trusted setup: real Images semantics, explicitly mock storage.
 // The real-cluster/native acceptance lane must choose mode:'lagrange' separately.
-async function fixture({observation = false} = {}) {
-  const runtime = await api.createRuntime({backend: {mode: 'mock'}});
+async function fixture({observation = false, surface = api, createRuntime = surface.createRuntime} = {}) {
+  // The explicit factory also permits the actual portable public entry in the
+  // same semantic fixture. No production feature detection or fallback.
+  const api = surface;
+  const runtime = await createRuntime({backend: {mode: 'mock'}});
   try {
     const adapter = createImageClientAdapter({...api, ...runtime});
     for (const imageId of [IMAGE, OTHER_IMAGE]) {

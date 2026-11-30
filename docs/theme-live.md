@@ -20,7 +20,8 @@ const lifecycle = createSessionThemeLifecycle({
 try {
   await lifecycle.start({
     selection: {kind: 'catalog-default', imageId},
-    authority, blockId: readBlockId, observationBlockId,
+    authority, blockId: readBlockId,
+    openObservation: options => adapter.openObservation({...options, authority, blockId: observationBlockId}),
   });
   // Open views using lifecycle.compositor. Observe lifecycle.done for failure.
 } finally {
@@ -47,20 +48,17 @@ synchronous setter contract does not accept that native Promise.
 
 ## The only data and authority path
 
-The host already owns one `ImageClientAdapter` and a caller authority context.
-Give the resolver its ordinary read and observation ports. The lower-level T5
-example below remains useful when inspecting the follow API directly; the
-Session composition above owns this coupling for participating browser hosts:
+The composition supplies a bound lease opener to each follow. Local activation
+binds the actual Images authority and installed observation Block. The read
+Block is a separate capability. An authenticated remote Session supplies
+`adapter.openObservation` directly and omits authority and both Block IDs.
 
 ```js
-const themeResolver = createThemeResolver({
-  readObject: request => adapter.readObject(request),
-  observe: (imageId, options) => adapter.observe(imageId, options),
-  observePull: request => adapter.observePull(request),
-});
+const themeResolver = createThemeResolver({readObject: adapter.readObject});
 const following = await themeResolver.followCatalogDefault({
   imageId, authority, blockId: readBlockId,
-  observationBlockId, onUpdate: ({tokens}) => renderer.setResolvedTokens(tokens),
+  openObservation: options => adapter.openObservation({...options, authority, blockId: observationBlockId}),
+  onUpdate: ({tokens}) => renderer.setResolvedTokens(tokens),
   onError(error) {
     renderer.setResolvedTokens(null); // explicit fail-closed withdrawal, not a stock Theme
     reportError(error);              // the product host owns how to surface it
@@ -75,24 +73,26 @@ try {
 ```
 
 For an explicitly selected Theme, use `followTheme({themeRef, ...})` with the
-same authority, block ids and callbacks. The follow handles are transient
+same read context, bound opener and callbacks. The follow handles are transient
 and return `{stop, signal, done}`. A failed initial read or failed initial
-render rejects the follow start. Later errors are passed to the required
+render rejects the follow start. If retirement also fails independently, the
+startup error remains the cause and first member of the reported AggregateError.
+Later errors are passed to the required
 `onError` callback, then follow terminates. No implicit fallback is attempted.
 
-The **underlying Images feed is pull-based**, not a push subscription:
-`ImageClientAdapter.observe` already uses bounded, authorized pulls.
-This design reuses that existing loop and does not create a second Theme
-timer, history reader or out-of-band event channel. Observation delivers
-metadata-only `object.put` invalidations and an opaque encrypted cursor.
-ThemeResolver never decodes, compares or reconstructs cursors or object
-payloads. Every invalidation that matters triggers a complete, fresh,
-authorized Theme read, not a patch to an old token or a state override.
+The resolver acquires the lease **before** issuing the first authorized read.
+The adapter anchors the feed, retains metadata changes during that read and
+advances the opaque high-water cursor. Local leases each have a private feed.
+The local adapter selects the installed observation representation and waits for
+the actual authorized anchor (Images validates its own descriptor and ABI).
+The server separately performs its pre-listen installation validation; both
+use the same target selection and pull implementation. Cancellation prevents
+new local admission reads or executor dispatch after a held preparation settles.
+Remote leases share the feed of one authenticated connection. The resolver
+uses the same `changes` iterable in either case and obtains every token value
+from a fresh authorized read.
 
-The initial `observePull(afterCursor:'')` anchors a live-follow cursor
-**before** the first Theme read. A mutation during that read is replayed
-after the initial state is displayed; the process does not silently skip
-the bootstrap window. Only the full authorized traversal owns the private
+Only the full authorized traversal owns the private
 dependency set: catalog (for catalog-default selection), every Theme in
 the inheritance chain, and every DesignToken including shadowed parent
 tokens. After an authorized default/ancestor change, the dependency set is
@@ -138,6 +138,13 @@ reported to the user and withdrawn by that callback without inventing
 a second appearance source.
 
 ## Guarantees and limits
+
+The resolver observes `lease.done` immediately, including during startup. An
+independent failure or unexpected end interrupts a held traversal or callback.
+The follow stops an admitted lease and joins its receipt on every exit. If
+cancellation wins during acquisition, the stopped handle's `done` also owns
+retirement of a late handoff. Canonical adapter acquisition settles promptly on
+abort even when an underlying Images call is still running.
 
 A `stop()` during an in-flight uncancellable Images read ends the follow
 without initiating another render; a late read cannot publish a stale
