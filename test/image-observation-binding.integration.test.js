@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {api, loadError, fixture, IMAGE, OTHER_IMAGE, BLOCK} from './support/image-read-service.js';
+import {getEventListeners} from 'node:events';
+import {api, loadError, fixture, deferred, IMAGE, OTHER_IMAGE, BLOCK} from './support/image-read-service.js';
 import {createImageClientAdapter, OBSERVATION_TYPE_DECLARATIONS} from '../src/image-client-adapter.js';
 
 const enabled = {skip: Boolean(loadError), timeout: 15_000};
@@ -108,4 +109,126 @@ test('observation admission uses public artifact/interface checks and refuses fo
   }
   assert.equal(invoked, 0);
   assert.equal(objectReads, 0);
+});
+
+test('local leases admit the installed operation and retain distinct issued contexts on every pull', enabled, async t => {
+  const f = await installed(t);
+  const options = {imageId: IMAGE, blockId: OBSERVATION_BLOCK, intervalMs: 0};
+  const alice = f.contexts.get('alice');
+  await assert.rejects(f.adapter.openObservation({...options, authority: {principal: 'alice'}}), {name: 'AuthorityError'});
+  await assert.rejects(f.adapter.openObservation({...options, authority: alice, blockId: BLOCK}));
+  for (const invalid of [{authority: null}, {intervalMs: -1}, {intervalMs: Infinity}, {afterCursor: 'chosen'}]) {
+    await assert.rejects(async () => f.adapter.openObservation({...options, authority: alice, ...invalid}), TypeError);
+  }
+  const leases = await Promise.all(['alice', 'bob'].map(name =>
+    f.adapter.openObservation({...options, authority: f.contexts.get(name)})));
+  try {
+    for (const lease of leases) {
+      assert.ok(Object.isFrozen(lease));
+      assert.deepEqual(Object.keys(lease).sort(), ['changes', 'cursor', 'done', 'stop']);
+      assert.ok(lease.cursor.length > 0);
+    }
+    const projectId = api.projectObjectId('integration');
+    for (const id of ['object', projectId]) {
+      const record = await f.runtime.images.getObject(IMAGE, id);
+      await f.runtime.images.putObject(IMAGE, {id, shape: record.shape, behavior: record.behavior,
+        slots: record.slots, indexed: record.indexed, metadata: record.metadata}, {expectedVersion: record._version});
+    }
+    const [aliceChange, bobChange] = await Promise.all(leases.map(lease => lease.changes.next()));
+    assert.equal(aliceChange.value.objectId, 'object');
+    assert.equal(bobChange.value.objectId, projectId, 'the later readable write proves bob scanned past the hidden one');
+    assert.deepEqual(Object.keys(bobChange.value).sort(), ['cursor', 'kind', 'objectId', 'type']);
+  } finally {
+    for (const lease of leases) lease.stop();
+    await Promise.all(leases.map(lease => lease.done));
+  }
+});
+
+// Real binding admission; control the executor result and codec boundary so
+// held calls, malformed pages and independent failures are causal inputs.
+function scriptedLocal(f) {
+  const calls = [], waiting = [];
+  const authority = f.contexts.get('alice');
+  const adapter = createImageClientAdapter({...api, ...f.runtime,
+    invocations: {async invokeBlock(ref, [cursor]) {
+      assert.deepEqual(ref, api.objectRef(IMAGE, OBSERVATION_BLOCK));
+      return cursor.value;
+    }},
+    executor: {execute(cursor, context) {
+      assert.equal(context.authority, authority);
+      const call = {...deferred(), cursor};
+      const notify = waiting.shift();
+      if (notify) notify(call);
+      else calls.push(call);
+      return call.promise;
+    }},
+    unpackCompositeValue: result => result,
+  });
+  return {open: signal => adapter.openObservation({imageId: IMAGE, authority, blockId: OBSERVATION_BLOCK, intervalMs: 0, signal}),
+    nextCall: () => calls.length ? Promise.resolve(calls.shift()) : new Promise(resolve => waiting.push(resolve))};
+}
+
+test('local lease rejects malformed anchors and high-water without publishing a prefix or reanchoring', enabled, async t => {
+  const local = scriptedLocal(await installed(t));
+  const event = {'object-id': 'visible', kind: 'object.put', cursor: 'event:only'};
+  for (const malformed of [{events: [], cursor: ''}, {cursor: 'missing-list'}, {events: [event], cursor: 'backlog'}]) {
+    const opening = local.open();
+    (await local.nextCall()).resolve(malformed);
+    await assert.rejects(opening, TypeError);
+  }
+  for (const malformed of [{events: [event], cursor: ''},
+    {events: [event, {...event, cursor: ''}], cursor: 'high-water'}]) {
+    const opening = local.open();
+    (await local.nextCall()).resolve({events: [], cursor: 'anchor'});
+    const lease = await opening;
+    const next = assert.rejects(lease.changes.next(), TypeError);
+    const done = assert.rejects(lease.done, TypeError);
+    (await local.nextCall()).resolve(malformed);
+    await Promise.all([next, done]);
+  }
+});
+
+test('local acquisition cancels a held anchor and distinguishes retirement from independent lower failure', enabled, async t => {
+  const local = scriptedLocal(await installed(t));
+  const controller = new AbortController();
+  const opening = local.open(controller.signal);
+  const heldAnchor = await local.nextCall();
+  assert.equal(heldAnchor.cursor, '');
+  controller.abort();
+  await assert.rejects(opening, {name: 'AbortError'});
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  const failure = Object.assign(new Error('independent lower abort'), {name: 'AbortError'});
+  for (const ownedStop of [true, false]) {
+    const opening = local.open();
+    (await local.nextCall()).resolve({events: [], cursor: 'anchor'});
+    const lease = await opening;
+    const resumed = await local.nextCall();
+    assert.equal(resumed.cursor, 'anchor');
+    resumed.resolve({events: [{'object-id': 'visible', kind: 'object.put', cursor: 'event:one'}], cursor: 'scan:end'});
+    assert.equal((await lease.changes.next()).value.cursor, 'event:one');
+    const held = await local.nextCall();
+    assert.equal(held.cursor, 'scan:end');
+    const next = lease.changes.next();
+    if (ownedStop) {
+      heldAnchor.reject(failure); // An old cancelled opening cannot retire this lease.
+      lease.stop();
+      await lease.done;
+      assert.equal((await next).done, true);
+      held.reject(failure);
+    } else {
+      held.reject(failure);
+      await Promise.all([next, lease.done].map(result => assert.rejects(result, error => error === failure)));
+    }
+  }
+});
+
+test('local startup queue overflows explicitly when a held consumer exceeds the shared event bound', enabled, async t => {
+  const local = scriptedLocal(await installed(t));
+  const opening = local.open();
+  (await local.nextCall()).resolve({events: [], cursor: 'anchor'});
+  const lease = await opening;
+  (await local.nextCall()).resolve({cursor: 'after-burst', events: Array.from({length: 257}, (_, i) =>
+    ({'object-id': 'visible', cursor: String(i), kind: 'object.put'}))});
+  await assert.rejects(lease.done, {name: 'ObservationOverflowError'});
+  await assert.rejects(lease.changes.next(), {name: 'ObservationOverflowError'});
 });

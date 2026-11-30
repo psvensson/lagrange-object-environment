@@ -13,6 +13,7 @@ import {createEnvironmentShell} from '../../src/environment-shell.js';
 import {createDomRealizer, renderSemanticUiToDom} from '../../src/browser-renderer/dom-realizer.js';
 import {validateSemanticUi} from '../../src/semantic-ui.js';
 import {createThemeResolver} from '../../src/theme-resolver.js';
+import {controlledObservation} from '../support/controlled-observation.js';
 import {Session, createSessionThemeLifecycle, RENDERER_ADAPTER_METHODS, RendererResourceLostError} from '../../src/index.js';
 
 // The PR B browser proof harness. Drives the BrowserRendererAdapter through
@@ -654,17 +655,16 @@ window.__lagrangeProof = {
       indexed: [ref('root')],
     });
     const authority = {opaque: true};
-    const waiting = [];
-    const queued = [];
     const reads = [];
     let observationSignal;
-    let iteratorReturned = false;
-    const emit = objectId => {
-      const change = {kind: 'object.put', objectId, cursor: 'obs:opaque', type: 'record.put'};
-      const next = waiting.shift();
-      if (next) next({value: change, done: false});
-      else queued.push(change);
-    };
+    let leaseRetired = false;
+    const observation = controlledObservation(() => { leaseRetired = true; });
+    const emit = objectId => observation.emit({kind: 'object.put', objectId, cursor: 'obs:opaque', type: 'record.put'});
+    function openObservation({imageId: id, signal}) {
+      if (id !== imageId) throw new Error('Theme observation requested a different image');
+      observationSignal = signal;
+      return observation.lease;
+    }
     const resolver = createThemeResolver({
       async readObject({imageId: id, objectId, authority: supplied, blockId}) {
         if (id !== imageId || supplied !== authority || blockId !== 'read-object' || !records.has(objectId)) {
@@ -672,28 +672,6 @@ window.__lagrangeProof = {
         }
         reads.push(objectId);
         return structuredClone(records.get(objectId));
-      },
-      async observePull({imageId: id, authority: supplied, blockId, afterCursor}) {
-        if (id !== imageId || supplied !== authority || blockId !== 'observe' || afterCursor !== '') {
-          throw new Error('initial observation must use its supplied authority and binding');
-        }
-        return {events: [], cursor: 'obs-cursor/v1:anchor'};
-      },
-      observe(id, {authority: supplied, blockId, afterCursor, signal}) {
-        if (id !== imageId || supplied !== authority || blockId !== 'observe'
-            || afterCursor !== 'obs-cursor/v1:anchor') {
-          throw new Error('live observation must retain its supplied authority and binding');
-        }
-        observationSignal = signal;
-        return {[Symbol.asyncIterator]() {
-          return {
-            next() {
-              if (queued.length) return Promise.resolve({value: queued.shift(), done: false});
-              return new Promise(resolve => waiting.push(resolve));
-            },
-            async return() {iteratorReturned = true; return {done: true};},
-          };
-        }};
       },
     });
     const adapter = makeAdapter();
@@ -708,7 +686,7 @@ window.__lagrangeProof = {
         return [method, (...args) => {
           rendererCalls.push(method);
           if (method === 'destroyAll') {
-            destructionSawRetiredFollow = terminal !== undefined && iteratorReturned
+            destructionSawRetiredFollow = terminal !== undefined && leaseRetired
               && observationSignal?.aborted === true;
           }
           return operation(...args);
@@ -760,7 +738,7 @@ window.__lagrangeProof = {
         sameHandle: compositor.surfaceHandleForView(viewId) === handle,
       });
       await lifecycle.start({selection: {kind: 'catalog-default', imageId},
-        authority, blockId: 'read-object', observationBlockId: 'observe'});
+        authority, blockId: 'read-object', openObservation});
       const before = sample();
       records.get('stock/surface.base').slots.value = txt('#121922');
       emit('stock/surface.base');
@@ -779,7 +757,7 @@ window.__lagrangeProof = {
       // Closing only after failure could pass even if facade.destroy bypassed
       // follow retirement, so the browser driver runs both branches.
       const activeBeforeClose = terminal === undefined && observationSignal?.aborted === false;
-      const pendingEventBeforeClose = waiting.length > 0;
+      const pendingEventBeforeClose = observation.waiting();
       const destroyIsClose = compositor.destroy === lifecycle.close;
       const callsBeforeClose = rendererCalls.length;
       const closing = compositor.destroy();
@@ -819,7 +797,7 @@ window.__lagrangeProof = {
         rendererCallsAfterClose: rendererCalls.slice(callsBeforeClose), destructionSawRetiredFollow,
         durableIntentAfterClose: compositor.durableIntent(), lateViewStatus: compositor.viewStatus(lateViewId),
         mountEmpty: mount.childElementCount === 0,
-        observationAborted: observationSignal?.aborted === true, iteratorReturned,
+        observationAborted: observationSignal?.aborted === true, leaseRetired,
         disconnected: !root.isConnected, viewRetired: compositor.liveView(viewId) === null,
         noReadsAfterClose: reads.length === readsAtClose,
         sessionState: session.state, sessionPerspective: session.perspective,

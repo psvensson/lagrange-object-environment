@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {getEventListeners} from 'node:events';
 import {readFileSync} from 'node:fs';
+import {controlledObservation} from './support/controlled-observation.js';
 import {createThemeResolver, ThemeResolutionError} from '../src/theme-resolver.js';
 
 const IMAGE = 'theme-live';
@@ -50,47 +51,29 @@ function gate() {
   return {pending, release};
 }
 
-function makeFixture({beforeRead} = {}) {
+function makeFixture({beforeRead, onStop} = {}) {
   const records = graph();
   const reads = [];
   const demands = [];
   const authority = {opaque: true};
-  const observation = {seen: [], queue: [], waiting: [], afterCursor: null, pulls: []};
+  const observation = controlledObservation(onStop);
+  const openings = [];
   let denied = new Set();
   const errors = [];
   const seen = [];
   const onUpdate = (resolved, cause) => { seen.push({resolved, cause}); };
   const onError = error => { errors.push(error); };
-  const observePull = async options => {
-    observation.pulls.push(options);
-    return {events: [], cursor: 'obs-cursor/v1:anchor'};
-  };
-  const observe = (imageId, options) => {
-    observation.afterCursor = options.afterCursor;
-    observation.seen.push({imageId, options});
-    return {
-      [Symbol.asyncIterator]() {
-        return {
-          next() {
-            if (observation.queue.length) return Promise.resolve({value: observation.queue.shift(), done: false});
-            return new Promise(resolve => observation.waiting.push(resolve));
-          },
-          async return() { return {done: true}; },
-        };
-      },
-    };
+  const openObservation = async options => {
+    openings.push(options);
+    return observation.lease;
   };
   const fixture = {
-    records, authority, reads, demands, errors, seen, observation,
+    records, authority, reads, demands, errors, seen, observation, openings,
     setDenied(ids) {denied = new Set(ids);},
     emit(objectId, kind = 'object.put') {
-      const event = {...changed(objectId), kind};
-      const waiter = observation.waiting.shift();
-      if (waiter) waiter({value: event, done: false});
-      else observation.queue.push(event);
+      if (openings.length) observation.emit({...changed(objectId), kind});
     },
     resolver: createThemeResolver({
-      observe, observePull,
       async readObject({imageId, objectId, authority: context, blockId}) {
         assert.equal(imageId, IMAGE);
         assert.equal(context, authority);
@@ -112,7 +95,7 @@ function makeFixture({beforeRead} = {}) {
       },
     }),
     options: {imageId: IMAGE, authority, blockId: 'read',
-      observationBlockId: 'observe', onUpdate, onError},
+      openObservation, onUpdate, onError},
   };
   return fixture;
 }
@@ -130,11 +113,7 @@ async function settleUntil(check, label) {
 test('T5 bootstraps an opaque cursor before the initial authorized catalog read', async () => {
   const f = makeFixture();
   const subscription = await f.resolver.followCatalogDefault(f.options);
-  assert.deepEqual(f.observation.pulls, [{
-    imageId: IMAGE, authority: f.authority,
-    afterCursor: '', blockId: 'observe',
-  }]);
-  assert.equal(f.observation.afterCursor, 'obs-cursor/v1:anchor');
+  assert.deepEqual(f.openings, [{imageId: IMAGE, signal: subscription.signal}]);
   assert.equal(f.reads[0], 'environment/catalog');
   assert.equal(f.seen.length, 1);
   assert.equal(f.seen[0].resolved.themeRef.objectId, 'child');
@@ -151,7 +130,7 @@ test('T5 ignores unrelated and future invalidation kinds; refreshes inherited an
   const readCount = f.reads.length;
   f.emit('not-the-current-theme');
   f.emit('root', 'shape.put');
-  await settleUntil(() => f.observation.waiting.length > 0, 'irrelevant events drained');
+  await settleUntil(() => f.observation.waiting(), 'irrelevant events drained');
   assert.equal(f.reads.length, readCount);
   assert.equal(f.seen.length, 1);
   // Root accent is SHADOWED by child, yet the owner must reauthorize/revalidate
@@ -163,7 +142,7 @@ test('T5 ignores unrelated and future invalidation kinds; refreshes inherited an
   f.records.get('root').slots.name = textValue('Root edited');
   f.emit('root');
   await settleUntil(() => f.seen.length === 3, 'inherited Theme invalidation');
-  assert.equal(f.observation.afterCursor, 'obs-cursor/v1:anchor');
+  assert.equal(f.openings.length, 1);
   assert.ok(f.demands.every(d => d.authority === f.authority && d.blockId === 'read'));
   subscription.stop();
   await subscription.done;
@@ -179,7 +158,7 @@ test('T5 catalog retargeting replaces the dependency set and stops following old
   assert.equal(f.seen[1].resolved.tokens.find(v => v.path === 'accent').value, '#245a81');
   const count = f.reads.length;
   f.emit('overrides/accent');
-  await settleUntil(() => f.observation.waiting.length > 0, 'retired dependency ignored');
+  await settleUntil(() => f.observation.waiting(), 'retired dependency ignored');
   assert.equal(f.reads.length, count);
   f.emit('stock/accent');
   await settleUntil(() => f.seen.length === 3, 'new dependency still active');
@@ -192,7 +171,7 @@ test('T5 explicit Theme subscription does not subscribe to catalog switches', as
   const sub = await f.resolver.followTheme({...f.options, themeRef: REF('root')});
   const count = f.reads.length;
   f.emit('environment/catalog');
-  await settleUntil(() => f.observation.waiting.length > 0, 'catalog ignored for explicit Theme');
+  await settleUntil(() => f.observation.waiting(), 'catalog ignored for explicit Theme');
   assert.equal(f.reads.length, count);
   f.emit('stock/focus');
   await settleUntil(() => f.seen.length === 2, 'explicit Theme dependency');
@@ -212,7 +191,7 @@ test('T5 a mutation between cursor anchoring and initial Theme read is replayed'
   }});
   const started = f.resolver.followCatalogDefault(f.options);
   await settleUntil(() => releaseWasReached, 'held initial read');
-  assert.equal(f.observation.pulls.length, 1, 'anchor already established');
+  assert.equal(f.openings.length, 1, 'anchor already established');
   // Mutation after the bootstrap cursor, while initial read is still pending.
   f.records.get('stock/focus').slots.value = textValue('#224466');
   f.emit('stock/focus');
@@ -293,22 +272,12 @@ test('T5 aborting a held catalog read cannot launch a selected Theme traversal',
 });
 
 test('T5 a lower AbortError while still active is reported, not mistaken for stop', async () => {
-  const records = graph();
-  const failure = new Error('observation transport failed independently');
-  failure.name = 'AbortError';
-  const faults = [];
-  const reader = createThemeResolver({
-    readObject: async ({objectId}) => structuredClone(records.get(objectId)),
-    observePull: async () => ({events: [], cursor: 'obs-cursor/v1:starting'}),
-    observe: () => ({async *[Symbol.asyncIterator]() {throw failure;}}),
-  });
-  const sub = await reader.followTheme({
-    themeRef: REF('root'), authority: {}, blockId: 'read',
-    observationBlockId: 'observe', onUpdate() {}, onError(error) {faults.push(error);},
-  });
+  const f = makeFixture();
+  const failure = Object.assign(new Error('observation transport failed independently'), {name: 'AbortError'});
+  const sub = await f.resolver.followTheme({...f.options, themeRef: REF('root')});
+  f.observation.fail(failure);
   await sub.done;
-  assert.deepEqual(faults, [failure],
-    'only a caller-requested stop can suppress AbortError; transport errors are real errors');
+  assert.deepEqual(f.errors, [failure]);
   assert.equal(sub.signal.aborted, true);
 });
 
@@ -321,7 +290,7 @@ test('T5 stopping in the same turn prevents a queued bootstrap operation from st
   external.abort();
   const subscription = await pending;
   assert.equal(subscription.signal.aborted, true);
-  assert.deepEqual(f.observation.pulls, [],
+  assert.deepEqual(f.openings, [],
     'the observation anchor must not start after stop');
   assert.deepEqual(f.reads, [], 'no Theme read may follow stop');
   assert.deepEqual(f.seen, [], 'no rendered Theme may be published');
@@ -336,20 +305,20 @@ test('T5 independent AbortErrors in each startup phase reject instead of pretend
     let readCount = 0;
     let renderCount = 0;
     let errorCount = 0;
+    const observation = controlledObservation();
     const resolver = createThemeResolver({
-      async observePull() {
-        if (phase === 'anchor') throw failure;
-        return {events: [], cursor: 'obs-cursor/v1:start'};
-      },
       async readObject({objectId}) {
         readCount += 1;
         if (phase === 'read') throw failure;
         return structuredClone(records.get(objectId));
       },
-      observe: () => {throw new Error('startup failed; follow must not begin');},
     });
     await assert.rejects(resolver.followTheme({
-      themeRef: REF('root'), authority: {}, blockId: 'read', observationBlockId: 'observe',
+      themeRef: REF('root'), authority: {}, blockId: 'read',
+      async openObservation() {
+        if (phase === 'anchor') throw failure;
+        return observation.lease;
+      },
       onUpdate() {
         renderCount += 1;
         if (phase === 'render') throw failure;
@@ -357,6 +326,7 @@ test('T5 independent AbortErrors in each startup phase reject instead of pretend
       onError() {errorCount += 1;},
     }), error => error === failure,
     'independent '+phase+' AbortError must preserve identity at startup');
+    assert.equal(observation.stopped(), phase !== 'anchor');
     assert.equal(errorCount, 0, 'startup rejection cannot be disguised as later callback failure');
     assert.equal(renderCount, phase === 'render' ? 1 : 0);
     assert.equal(readCount, phase === 'anchor' ? 0 : phase === 'read' ? 1 : 16);
@@ -366,7 +336,7 @@ test('T5 independent AbortErrors in each startup phase reject instead of pretend
 test('T5 a long-lived follow retains only one detachable abort listener per pending operation', async () => {
   const f = makeFixture();
   const sub = await f.resolver.followCatalogDefault(f.options);
-  await settleUntil(() => f.observation.waiting.length > 0, 'first observation wait');
+  await settleUntil(() => f.observation.waiting(), 'first observation wait');
   assert.equal(getEventListeners(sub.signal, 'abort').length, 1,
     'the one in-flight Images operation has exactly one cancellation listener');
   const initialReads = f.reads.length;
@@ -374,7 +344,7 @@ test('T5 a long-lived follow retains only one detachable abort listener per pend
     // Each ignored invalidation must still retire its old cancellable wait;
     // an indefinitely pending stopped Promise would retain 100 reactions.
     f.emit('unrelated/' + i);
-    await settleUntil(() => f.observation.waiting.length > 0, 'next observation wait ' + i);
+    await settleUntil(() => f.observation.waiting(), 'next observation wait ' + i);
     assert.equal(getEventListeners(sub.signal, 'abort').length, 1,
       'listener count must be constant regardless of observation history');
   }
@@ -387,10 +357,151 @@ test('T5 a long-lived follow retains only one detachable abort listener per pend
 
 test('T5 invalid arguments and missing observation surface fail before any read', async () => {
   const f = makeFixture();
-  const noStream = createThemeResolver({readObject: () => {throw new Error('read wrongly started');}});
-  await assert.rejects(noStream.followCatalogDefault(f.options), /requires ImageClientAdapter/);
-  await assert.rejects(f.resolver.followCatalogDefault({...f.options, observationBlockId: ''}), ThemeResolutionError);
+  await assert.rejects(f.resolver.followCatalogDefault({...f.options, openObservation: undefined}), /bound openObservation/);
+  await assert.rejects(f.resolver.followCatalogDefault({...f.options, imageId: ''}), ThemeResolutionError);
   await assert.rejects(f.resolver.followCatalogDefault({...f.options, onError: null}), TypeError);
-  await assert.rejects(f.resolver.followCatalogDefault({...f.options, intervalMs: -1}), TypeError);
+  assert.deepEqual(f.openings, []);
   assert.deepEqual(f.reads, []);
+});
+
+test('B1 a late handoff is stopped and its acknowledgment belongs to the original done', async () => {
+  const f = makeFixture();
+  const external = new AbortController();
+  const entered = gate(), handoff = gate(), receipt = gate();
+  const late = controlledObservation(() => receipt.pending);
+  const starting = f.resolver.followCatalogDefault({...f.options, signal: external.signal,
+    async openObservation() { entered.release(); await handoff.pending; return late.lease; }});
+  await entered.pending;
+  external.abort();
+  const handle = await starting;
+  assert.ok(handle.signal.aborted);
+  let finished = false;
+  const done = handle.done.then(() => { finished = true; });
+  handoff.release();
+  await settleUntil(late.stopped, 'retirement of the late lease');
+  handle.stop();
+  assert.equal(finished, false);
+  assert.deepEqual(f.reads, []);
+  assert.equal(getEventListeners(external.signal, 'abort').length, 0);
+  receipt.release();
+  await done;
+  assert.deepEqual(f.seen, []);
+});
+
+test('B1 initial read failure retains its identity and waits for failed lease cleanup', async () => {
+  const receipt = gate();
+  const original = new Error('read failed first');
+  const f = makeFixture({beforeRead() { throw original; }, async onStop() {
+    await receipt.pending;
+    throw new Error('stop acknowledgment failed later');
+  }});
+  const started = f.resolver.followCatalogDefault(f.options);
+  let failed = false;
+  const outcome = assert.rejects(started, error => { failed = true; return error === original; });
+  await settleUntil(f.observation.stopped, 'initial failure stop request');
+  assert.equal(failed, false);
+  receipt.release();
+  await outcome;
+  assert.deepEqual(f.errors, []);
+});
+
+for (const phase of ['initial read', 'refresh read', 'initial apply', 'refresh apply']) {
+  test(`B1 independent lease failure interrupts a held ${phase}`, async () => {
+    const entered = gate(), release = gate();
+    let hold = phase.startsWith('initial');
+    async function pause() {
+      if (hold) { entered.release(); await release.pending; }
+    }
+    const f = makeFixture({beforeRead: phase.endsWith('read') ? pause : undefined});
+    const failure = Object.assign(new Error('independent lease failure'), {name: 'AbortError'});
+    const starting = f.resolver.followCatalogDefault({...f.options, async onUpdate(value, change) {
+      if (phase.endsWith('apply')) await pause();
+      f.options.onUpdate(value, change);
+    }});
+    let handle;
+    if (!hold) {
+      handle = await starting;
+      hold = true;
+      f.emit('root');
+    }
+    await entered.pending;
+    const count = f.reads.length;
+    f.observation.fail(failure);
+    if (handle) {
+      await handle.done;
+      assert.deepEqual(f.errors, [failure]);
+    } else {
+      await assert.rejects(starting, error => error === failure);
+      assert.deepEqual(f.errors, []);
+    }
+    assert.ok(f.observation.stopped());
+    release.release();
+    await new Promise(setImmediate);
+    assert.equal(f.reads.length, count);
+  });
+}
+
+test('B1 stop during a held update fences delivery and joins the stable retirement receipt', async () => {
+  const applying = gate(), release = gate(), acknowledge = gate();
+  const f = makeFixture({onStop: () => acknowledge.pending});
+  let applies = 0;
+  const handle = await f.resolver.followCatalogDefault({...f.options, async onUpdate(value, change) {
+    applies++;
+    if (change) {
+      applying.release();
+      await release.pending;
+      throw new Error('late host callback rejection');
+    }
+  }});
+  f.emit('root');
+  await applying.pending;
+  handle.stop();
+  const done = handle.done;
+  let settled = false;
+  done.then(() => { settled = true; });
+  await settleUntil(f.observation.stopped, 'lease stop during held application');
+  assert.equal(settled, false);
+  handle.stop();
+  assert.equal(handle.done, done);
+  acknowledge.release();
+  await done;
+  release.release();
+  f.emit('root');
+  await new Promise(setImmediate);
+  assert.equal(applies, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test('B1 unexpected iterator exhaustion reports once and a throwing error callback rejects done', async () => {
+  const f = makeFixture();
+  const reporter = new Error('report failed');
+  const handle = await f.resolver.followCatalogDefault({...f.options, onError(error) {
+    f.errors.push(error);
+    throw reporter;
+  }});
+  f.observation.end();
+  await assert.rejects(handle.done, error => error === reporter);
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0].message, /ended unexpectedly/);
+  assert.ok(f.observation.stopped());
+});
+
+test('B1 a failed reporter and independent retirement rejection remain observable together', async () => {
+  const reporting = new Error('error callback failed');
+  const retiring = new Error('retirement failed');
+  const f = makeFixture({onStop() { throw retiring; }});
+  const handle = await f.resolver.followCatalogDefault({...f.options, onError(error) {
+    f.errors.push(error);
+    throw reporting;
+  }});
+  f.setDenied(['stock/accent']);
+  f.emit('root');
+  await assert.rejects(handle.done, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, reporting);
+    assert.deepEqual(error.errors, [reporting, retiring]);
+    return true;
+  });
+  assert.equal(f.errors.length, 1);
+  assert.equal(f.errors[0].name, 'AuthorityError');
 });

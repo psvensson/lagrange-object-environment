@@ -1303,7 +1303,7 @@ function createImageClientAdapter(client) {
     const packed = await executor.execute(activation, {authority});
     const result = unpackCompositeValue(packed, 'obs-result', types);
     return Object.freeze({
-      events: Object.freeze((result.events ?? []).map((event) => Object.freeze({
+      events: Object.freeze(result.events.map((event) => Object.freeze({
         objectId: event['object-id'],
         kind: event.kind,
         cursor: event.cursor,
@@ -1313,7 +1313,7 @@ function createImageClientAdapter(client) {
   }
 
   /**
-   * The environment's single user-facing live-observation seam (substrate ADR
+   * Explicit local observation iterator (substrate ADR
    * 0070; supersedes env ADR 0009's raw-history feed for restricted
    * principals). Returns an async iterable of METADATA-ONLY invalidations
    * {type, kind, objectId, cursor}: an event means "an object you may
@@ -1340,6 +1340,31 @@ function createImageClientAdapter(client) {
       signal,
       intervalMs,
     });
+  }
+
+  // A local lease has one activation context. Validate its installed capability
+  // once, inside the cancellable opening, then reuse the shared feed mechanics.
+  function openObservation({imageId, authority, blockId, signal, intervalMs, ...extra} = {}) {
+    if (typeof imageId !== 'string' || !imageId || typeof blockId !== 'string' || !blockId
+        || authority == null || Object.keys(extra).length) {
+      throw new TypeError('Local observation requires an image, authority and observation Block');
+    }
+    let binding;
+    const feed = createSharedObservationFeed({intervalMs, async poll(afterCursor, {signal}) {
+      if (!binding) {
+        // The empty anchor scans no visible events. Check context provenance
+        // with its issuing service even then; the principal grants nothing.
+        authorityService.principalOf(authority);
+        binding = await bindObservation({imageId, blockId});
+        if (signal.aborted) throw signal.reason;
+      }
+      const result = await binding.pull({afterCursor, authority});
+      if (afterCursor === '' && result.events.length !== 0) {
+        throw new TypeError('Local observation requires an empty anchor');
+      }
+      return result;
+    }});
+    return feed.open({signal});
   }
 
   async function dispatch(command, subject, {authority = null, context = {}} = {}) {
@@ -1384,6 +1409,7 @@ function createImageClientAdapter(client) {
     readObject,
     authorizedReadObject,
     resolveAssetBytes,
+    openObservation,
     observe,
     observePull,
     dispatch,

@@ -72,8 +72,8 @@ const {compositor} = lifecycle;
 try {
   await lifecycle.start({
     selection: {kind: 'catalog-default', imageId},
-    authority, blockId: readBlockId, observationBlockId,
-    // Optional intervalMs is forwarded to the existing observation owner.
+    authority, blockId: readBlockId,
+    openObservation: options => adapter.openObservation({...options, authority, blockId: observationBlockId}),
   });
   // Or selection: {kind: 'explicit', themeRef}.
   // Open/present views through compositor; observe lifecycle.done for failure.
@@ -84,8 +84,10 @@ try {
 
 The factory returns `{compositor, start, done, close}`. The Session's principal
 is descriptive identity, never an authority token or a profile lookup shortcut.
-Each follow receives exactly its caller's authority and read/observation binding
-ids. Only resolved scalar tokens reach the adapter; Theme refs, cursors and
+Each follow receives its read context and its bound `openObservation` function.
+Local composition can set the empty-pull interval when it binds acquisition.
+Authenticated remote composition passes the remote adapter's opener directly
+and leaves read binding selection with the server. Only resolved scalar tokens reach the adapter; Theme refs, cursors and
 grants do not. Absence, denial or invalid catalog state never selects a palette
 from code. The tagged selection is explicit and image-local.
 
@@ -97,8 +99,8 @@ active Theme, starting a second follow or destroying an existing composition.
 A failed first attempt is terminal; there is no implicit retry or restart.
 
 The lifecycle owns an AbortController before dispatching the follow, including
-before the initial observation anchor returns. It delegates anchoring and every
-read to ThemeResolver. Successful start requires an accepted initial synchronous
+before the initial observation anchor returns. ThemeResolver acquires the lease before issuing any read.
+ImageClientAdapter owns its anchor, cursor advancement and retirement. Successful start requires an accepted initial synchronous
 style application and no intervening close or terminal failure. A stopped follow
 handle alone is not evidence of readiness.
 

@@ -131,10 +131,8 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
 
   function dispatchFollow(options) {
     if (closePromise) return null;
-    const {selection, authority, blockId, observationBlockId, intervalMs} = options ?? {};
-    const common = {authority, blockId, observationBlockId,
-      signal: controller.signal, onUpdate, onError: fail,
-      ...(intervalMs === undefined ? {} : {intervalMs})};
+    const {selection, authority, blockId, openObservation} = options ?? {};
+    const common = {authority, blockId, openObservation, signal: controller.signal, onUpdate, onError: fail};
     if (selection && !Array.isArray(selection) && Object.hasOwn(selection, 'kind')
         && Object.keys(selection).length === 2) {
       if (selection.kind === 'catalog-default' && Object.hasOwn(selection, 'imageId')) {
@@ -172,7 +170,10 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
       });
     retirement.catch(() => {});
 
-    const result = bootstrap.then(following => {
+    const result = bootstrap.then(async following => {
+      // A lease can terminate after the first accepted style, before this
+      // continuation sees the handle. Let the follow publish its actual error.
+      if (following?.signal?.aborted && !closePromise && !failureErrors) await retirement;
       // A reporter-triggered close is cleanup AFTER the recorded failure; it
       // must not relabel that failure as caller-requested cancellation.
       if (failureErrors) throw followFailure;

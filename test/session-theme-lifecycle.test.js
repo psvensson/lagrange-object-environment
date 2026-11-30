@@ -6,6 +6,9 @@ import {
   createSessionThemeLifecycle, SessionThemeCancelledError, RendererResourceLostError,
 } from '../src/index.js';
 
+import {controlledObservation} from './support/controlled-observation.js';
+import {createSharedObservationFeed} from '../src/image-observation.js';
+
 const IMAGE = 'session-theme-lifecycle';
 const ref = objectId => ({kind: 'ref', imageId: IMAGE, objectId});
 const text = value => ({kind: 'text', value});
@@ -82,41 +85,37 @@ function fixture({directDestroy = false} = {}) {
       await hooks.read?.(request);
       return record;
     },
-    async observePull(request) {
-      anchors.push(request);
-      await hooks.anchor?.(request);
-      return {events: [], cursor: 'opaque:anchor'};
-    },
-    observe(imageId, options) {
-      observations.push({imageId, options});
-      options.signal.addEventListener('abort', () => { order.push('stop'); }, {once: true});
-      return {[Symbol.asyncIterator]() {
-        return {
-          next() {
-            if (queue.length) return Promise.resolve({value: queue.shift(), done: false});
-            return new Promise(resolve => { waiter = resolve; });
-          },
-          return() {
-            order.push('retire');
-            waiter?.({done: true});
-            waiter = null;
-            hooks.retire?.();
-            return Promise.resolve({done: true});
-          },
-        };
-      }};
-    },
   });
+  async function openObservation(request) {
+    assert.deepEqual(Object.keys(request).sort(), ['imageId', 'signal']);
+    const options = {...request, authority, blockId: 'observe-binding'};
+    const feed = createSharedObservationFeed({intervalMs: 0, async poll(afterCursor) {
+      if (!afterCursor) {
+        anchors.push(options);
+        await hooks.anchor?.(options);
+        return {events: [], cursor: 'opaque:anchor'};
+      }
+      const event = queue.shift() ?? await new Promise(resolve => { waiter = resolve; });
+      return {events: [event], cursor: 'opaque:high-water'};
+    }});
+    const lease = await feed.open({signal: request.signal});
+    observations.push({options});
+    request.signal.addEventListener('abort', () => order.push('stop'), {once: true});
+    return Object.freeze({...lease, done: lease.done.then(() => {
+      order.push('retire');
+      return hooks.retire?.();
+    })});
+  }
   const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, themeResolver: resolver,
     onThemeError(error) { reports.push(error); return hooks.report?.(error); }});
   return {records, hooks, styles, reports, reads, anchors, observations, order,
     authority, session, fake, rendererAdapter, resolver, lifecycle,
     destroyCount: () => destroyCount,
     options: {selection: {kind: 'catalog-default', imageId: IMAGE}, authority,
-      blockId: 'read-binding', observationBlockId: 'observe-binding'},
+      blockId: 'read-binding', openObservation},
     emit(objectId) {
       const event = {kind: 'object.put', objectId, cursor: 'opaque:event'};
-      if (waiter) { const notify = waiter; waiter = null; notify({value: event, done: false}); }
+      if (waiter) { const next = waiter; waiter = null; next(event); }
       else queue.push(event);
     },
   };
@@ -424,4 +423,22 @@ test('T6 worker retirement failure still attempts compositor destruction', async
   await assert.rejects(bounded(f.lifecycle.close()), error => error === original);
   await assert.rejects(f.lifecycle.done, error => error === original);
   assert.equal(f.destroyCount(), 1);
+});
+
+test('B1 lease failure at initial style handoff reaches Session start, reporter and done intact', async () => {
+  const f = fixture();
+  const observation = controlledObservation();
+  const failure = new Error('feed failed after accepting the initial style');
+  const lease = Object.freeze({...observation.lease, changes: {
+    [Symbol.asyncIterator]() {
+      observation.fail(failure);
+      return observation.lease.changes;
+    },
+  }});
+  await assert.rejects(f.lifecycle.start({...f.options, openObservation: () => lease}), error => error === failure);
+  await assert.rejects(f.lifecycle.done, error => error === failure);
+  assert.deepEqual(f.styles, [STOCK, null]);
+  assert.deepEqual(f.reports, [failure]);
+  assert.ok(observation.stopped());
+  await assert.rejects(f.lifecycle.close(), error => error === failure);
 });

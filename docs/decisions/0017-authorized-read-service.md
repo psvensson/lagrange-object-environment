@@ -1,8 +1,7 @@
 # 0017 — A remote read service composes existing authorized Images operations
 
 Status: accepted (Bead 6g7), amended by top.4 Slice A for explicit authenticated
-session and observation transport. Native Session/live-follow adoption remains
-top.4 B/C.
+session and observation transport, and by B1 for bound Theme lease acquisition.
 
 ## Context
 
@@ -91,6 +90,11 @@ contract: at most three pending or active leases, with at most 256 queued events
 and 256 KiB of metadata per lease. Overflow fails the slow lease; it neither drops
 events silently nor stalls other leases. No cross-connection or cross-principal
 feed registry is introduced.
+
+ThemeResolver acquires through the same per-follow port in both compositions.
+A local host binds the actual Images authority and observation Block. A remote
+host passes the authenticated adapter's opener directly. The resolver acquires
+before the first Theme read, then uses the lease for metadata invalidation.
 
 The connection permits one observation dispatch at a time in addition to its
 ordinary pending-request bound. That slot remains held until the actual transport
