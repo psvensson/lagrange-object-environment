@@ -2,8 +2,9 @@ import {createServer as httpServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
 import {isIP} from 'node:net';
 import {
-  imageReadErrorResponse, imageReadFailure, imageReadSuccess,
-  parseImageReadRequest, positiveInteger,
+  IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL,
+  imageReadErrorResponse, imageReadFailure, imageReadFailureCode, imageReadSuccess,
+  parseImageReadRequest, positiveInteger, validateImageReadPrincipal,
 } from '../../src/image-read-connection.js';
 
 const PATH = '/v1/read';
@@ -12,9 +13,14 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 async function send(response, envelope, timeoutMs, socket, onSocketClose) {
   if (socket.destroyed || response.destroyed || response.writableEnded) return;
-  let body = JSON.stringify(envelope.body);
+  let body;
+  try { body = JSON.stringify(envelope.body); }
+  catch {
+    envelope = imageReadErrorResponse('FAILED', envelope.body.protocol);
+    body = JSON.stringify(envelope.body);
+  }
   if (Buffer.byteLength(body) > MAX_RESPONSE_BYTES) {
-    envelope = imageReadErrorResponse('FAILED');
+    envelope = imageReadErrorResponse('FAILED', envelope.body.protocol);
     body = JSON.stringify(envelope.body);
   }
   await new Promise((resolve) => {
@@ -103,6 +109,7 @@ function abortable(work, signal) {
 // deployment. This host never installs data, issues grants or follows a ref.
 async function createImageReadService({
   adapter, imageId, objectReadBlockId, authenticateRequest, authorityForIdentity,
+  observationBlockId, principalForAuthority,
   tls = null, operationTimeoutMs = 10_000, responseTimeoutMs = 2_000, drainTimeoutMs = 2_000, maxPending = 16,
 } = {}) {
   if (!adapter || typeof adapter.readProject !== 'function' || typeof adapter.bindObjectRead !== 'function') {
@@ -114,10 +121,16 @@ async function createImageReadService({
   if (typeof authenticateRequest !== 'function' || typeof authorityForIdentity !== 'function') {
     throw new TypeError('Read service requires trusted identity and authority providers');
   }
+  const authenticatedSession = observationBlockId !== undefined || principalForAuthority !== undefined;
+  if (authenticatedSession && (typeof observationBlockId !== 'string' || !observationBlockId
+      || typeof principalForAuthority !== 'function' || typeof adapter.bindObservation !== 'function')) {
+    throw new TypeError('Authenticated read service requires an installed observation binding and trusted principal provider');
+  }
   for (const [name, value] of Object.entries({operationTimeoutMs, responseTimeoutMs, drainTimeoutMs, maxPending})) {
     positiveInteger(value, name);
   }
   const objectReader = await adapter.bindObjectRead({imageId, blockId: objectReadBlockId});
+  const observer = authenticatedSession ? await adapter.bindObservation({imageId, blockId: observationBlockId}) : null;
   const pending = new Set();
   const responses = new Set();
   const sockets = new Map();
@@ -174,12 +187,16 @@ async function createImageReadService({
     // and need not emit close. The captured request socket owns their lifetime.
     const stopWatching = onSocketClose(socket, disconnected);
     const timer = setTimeout(() => controller.abort(imageReadFailure('TIMEOUT')), operationTimeoutMs);
+    let protocol = IMAGE_READ_PROTOCOL;
+    const failure = (code) => imageReadErrorResponse(code, protocol);
     try {
-      const input = parseImageReadRequest(await readBody(request, controller.signal), imageId);
+      const raw = await readBody(request, controller.signal);
+      if (authenticatedSession && raw?.protocol === IMAGE_SESSION_PROTOCOL) protocol = IMAGE_SESSION_PROTOCOL;
+      const input = parseImageReadRequest(raw, imageId, {authenticatedSession});
       if (controller.signal.aborted) throw controller.signal.reason;
       if (closing) throw imageReadFailure('CLOSED');
       if (pending.size >= maxPending) {
-        await sendResponse(imageReadErrorResponse('BUSY'));
+        await sendResponse(failure('BUSY'));
         return;
       }
       const checkLive = () => {
@@ -189,30 +206,37 @@ async function createImageReadService({
         checkLive();
         let identity;
         try { identity = await authenticateRequest(request, {signal: controller.signal}); }
-        catch { return imageReadErrorResponse('AUTHENTICATION'); }
+        catch { return failure('AUTHENTICATION'); }
         checkLive();
-        if (identity === null || identity === undefined) return imageReadErrorResponse('AUTHENTICATION');
+        if (identity === null || identity === undefined) return failure('AUTHENTICATION');
         // Identity is not permission. The provider selects an actual context
         // for THIS request; no ambient or serialized authority is retained.
         const authority = await authorityForIdentity(identity, {signal: controller.signal});
         checkLive();
-        const result = input.operation === 'project'
-          ? await adapter.readProject({imageId, projectId: input.projectId, authority})
-          : await objectReader.read({objectId: input.objectId, authority});
+        let principal;
+        if (protocol === IMAGE_SESSION_PROTOCOL) {
+          principal = await principalForAuthority(authority, {signal: controller.signal});
+          checkLive();
+          validateImageReadPrincipal(principal);
+        }
+        const result = input.operation === 'session' ? null
+          : input.operation === 'observe' ? await observer.pull({afterCursor: input.afterCursor, authority})
+            : input.operation === 'project' ? await adapter.readProject({imageId, projectId: input.projectId, authority})
+              : await objectReader.read({objectId: input.objectId, authority});
         checkLive();
-        return imageReadSuccess(result);
+        return imageReadSuccess(result, {protocol, principal});
       });
       pending.add(work);
       // Keep capacity occupied until uncancellable work really settles.
       work.then(() => pending.delete(work), () => pending.delete(work));
       await sendResponse(await abortable(work, controller.signal));
     } catch (error) {
-      const code = error?.code === 'IMAGE_READ_BAD_REQUEST' ? 'BAD_REQUEST'
-        : controller.signal.aborted
-          ? controller.signal.reason?.code === 'IMAGE_READ_TIMEOUT' ? 'TIMEOUT' : 'CLOSED'
-          : error?.name === 'AuthorityError' ? 'DENIED'
-            : error?.code === 'OBJECT_NOT_FOUND' ? 'NOT_FOUND' : 'FAILED';
-      await sendResponse(imageReadErrorResponse(code));
+      const code = controller.signal.aborted
+        ? imageReadFailureCode(controller.signal.reason) === 'TIMEOUT' ? 'TIMEOUT' : 'CLOSED'
+        : imageReadFailureCode(error)
+          ?? (error?.name === 'AuthorityError' ? 'DENIED'
+            : error?.code === 'OBJECT_NOT_FOUND' ? 'NOT_FOUND' : 'FAILED');
+      await sendResponse(failure(code));
     } finally {
       clearTimeout(timer);
       response.off('close', disconnected);

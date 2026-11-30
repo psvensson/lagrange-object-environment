@@ -202,3 +202,11 @@ test('a malformed lane result is loud, not silent', async () => {
     for await (const _ of numericCursor) { /* unreachable */ }
   }, /cursor string/);
 });
+
+test('legacy iteration keeps event validation lazy when batches share the pull mechanics', async () => {
+  const iterator = observeChanges({poll: async () => page([
+    obs('first', 'first'), {kind: 'object.put', cursor: token('malformed')},
+  ], 'after-batch'), intervalMs: 0});
+  assert.equal((await iterator.next()).value.objectId, 'first');
+  await assert.rejects(iterator.next(), /objectId/);
+});
