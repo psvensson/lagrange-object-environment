@@ -442,3 +442,60 @@ test('B1 lease failure at initial style handoff reaches Session start, reporter 
   assert.ok(observation.stopped());
   await assert.rejects(f.lifecycle.close(), error => error === failure);
 });
+
+for (const reporterCloses of [false, true]) {
+  test(`B1 failed initial style joins failed retirement even when reporter closes: ${reporterCloses}`, async () => {
+    const f = fixture();
+    const original = new Error('initial style failed');
+    const cleanup = new Error('lease retirement failed');
+    const held = deferred();
+    let closing;
+    f.hooks.style = tokens => { if (tokens !== null) throw original; };
+    f.hooks.retire = () => held.promise;
+    if (reporterCloses) f.hooks.report = () => { closing = f.lifecycle.close(); };
+    const startup = f.lifecycle.start(f.options);
+    let settled = false;
+    startup.then(() => { settled = true; }, () => { settled = true; });
+    await until(() => f.order.includes('retire'), 'held lease retirement');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'startup must not publish a partial failure');
+    assert.deepEqual(f.reports, [original]);
+    assert.deepEqual(f.styles, [STOCK, null]);
+    assert.equal(f.destroyCount(), 0);
+    held.reject(cleanup);
+    let terminal;
+    await assert.rejects(bounded(startup), error => {
+      terminal = error;
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, original);
+      assert.deepEqual(error.errors, [original, cleanup]);
+      return true;
+    });
+    await assert.rejects(f.lifecycle.done, error => error === terminal);
+    await assert.rejects(closing ?? f.lifecycle.close(), error => error === terminal);
+    assert.equal(f.destroyCount(), 1);
+    assert.equal(f.reports.length, 1);
+  });
+}
+
+test('B1 clean close cancels startup promptly but still joins held lease retirement', async () => {
+  const f = fixture();
+  const read = deferred();
+  const retirement = deferred();
+  f.hooks.read = () => read.promise;
+  f.hooks.retire = () => retirement.promise;
+  const startup = f.lifecycle.start(f.options);
+  await until(() => f.reads.length === 1, 'held initial read');
+  const closing = f.lifecycle.close();
+  await until(() => f.order.includes('retire'), 'held lease retirement');
+  await assert.rejects(bounded(startup), SessionThemeCancelledError);
+  assert.equal(f.destroyCount(), 0);
+  assert.deepEqual(f.reports, []);
+  retirement.resolve();
+  await bounded(closing);
+  await f.lifecycle.done;
+  assert.equal(f.destroyCount(), 1);
+  read.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.styles, []);
+});

@@ -173,17 +173,22 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     const result = bootstrap.then(async following => {
       // A lease can terminate after the first accepted style, before this
       // continuation sees the handle. Let the follow publish its actual error.
-      if (following?.signal?.aborted && !closePromise && !failureErrors) await retirement;
+      // A recorded startup failure must join retirement even if reporting
+      // triggered close. Only a clean caller-requested close may return
+      // cancellation promptly while the retirement receipt is still pending.
+      if (failureErrors || (following?.signal?.aborted && !closePromise)) await retirement;
       // A reporter-triggered close is cleanup AFTER the recorded failure; it
       // must not relabel that failure as caller-requested cancellation.
       if (failureErrors) throw followFailure;
       if (closePromise) throw new SessionThemeCancelledError();
       if (!initialized || following?.signal?.aborted) {
         fail(new Error('Theme follow did not establish an active initial style'));
+        await retirement;
         throw followFailure;
       }
-    }, error => {
+    }, async error => {
       fail(error);
+      await retirement;
       throw followFailure;
     });
     result.catch(() => {});

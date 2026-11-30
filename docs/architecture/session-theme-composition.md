@@ -148,12 +148,16 @@ callback**. No-late-style guarantees apply to the supported synchronous browser
 setter, not arbitrary asynchronous injected host code.
 
 Failure has one ordered record: original Theme/start/style error, optional
-withdrawal error, then optional reporter error. The reporter receives the
+withdrawal error, optional reporter error, then an independent follow/lease
+retirement error if one occurs. The reporter receives the
 original error or an `AggregateError` containing original plus withdrawal error.
 It is never called recursively to report its own failure. `start` (when startup
 failed) and `done` reject with the same recorded follow failure: preserve the
 original error object if it is the only failure, otherwise use an `AggregateError`
-with the original as `cause` and ordered underlying errors. Thrown values are
+with the original as `cause` and ordered underlying errors. Failed startup
+waits for retirement before publishing that result, including when a reporter
+triggers close. A clean caller-requested close may reject startup promptly
+with cancellation while `done` and `close` still join retirement. Thrown values are
 preserved, not replaced by strings. A later rejection of an unsupported callback's
 thenable is handled but cannot rewrite an already-settled result.
 
