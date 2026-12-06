@@ -284,8 +284,15 @@ one observed stage: `initialization-pending`, `lifecycle-pending`,
 `lifecycle-fulfilled`, `lifecycle-rejected` or `lifecycle-unacquired`. The short
 message contains only that stage, configured `boundMs` and monotonic integer
 `elapsedMs`. It is written synchronously through the existing private writer
-before the same failed exit; write failure cannot suppress that exit. The
-timer is still only unrefed after shutdown settles. A fulfilled lifecycle stop
+before the same failed exit. Subsequent entries in the ceiling record identify the
+acquired shutdown stages in order. Each carries its fixed stage name, outcome
+(`pending`, `fulfilled` or `rejected`), and start and, on settlement, end
+offset in milliseconds from the same shutdown clock. The worker distinguishes
+an outstanding operation, service close, deployment close and the direct
+public runtime stop. A joiner acquires neither service nor deployment. A
+pending deployment close can include provider work inside Images. The worker
+collects at most four entries and emits them only at the ceiling. A diagnostic
+write failure cannot suppress that exit. The timer is still only unrefed after shutdown settles. A fulfilled lifecycle stop
 followed by this record establishes continued process liveness, without naming
 the retained resource. A pending lifecycle stop identifies an unfinished await,
 without proving that a provider violated its own stop contract. Neither outcome

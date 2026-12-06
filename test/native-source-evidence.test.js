@@ -176,7 +176,8 @@ test('four maximum producer chains plus the fixed ceiling record fit the existin
   records.push({event: 'demo-worker-failure', phase: 'shutdown-ceiling', errors: [{
     name: 'Error', code: 'OE_DEMO_SHUTDOWN_CEILING',
     message: 'stage=lifecycle-fulfilled; boundMs=10000; elapsedMs=10001',
-  }]});
+  }, ...['operation', 'service-close', 'deployment-close', 'runtime-stop'].map((name) =>
+    ({name, code: 'fulfilled', message: 'startMs=9007199254740991; endMs=9007199254740991'}))]});
   const lines = records.map((record) => JSON.stringify(record));
   for (const line of lines) assert.ok(Buffer.byteLength(line) < 16384);
   const bytes = lines.join('\n') + '\n';
