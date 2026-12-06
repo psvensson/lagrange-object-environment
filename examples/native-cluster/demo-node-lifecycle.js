@@ -25,6 +25,18 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
   const evidence = evidenceDirectory ? createDemoSnapshotWriter(evidenceDirectory) : null;
   let state = 'created', stopping = false;
   const failures = [];
+  const shutdownStages = [];
+  async function observeStage(name, action) {
+    const stage = {name, start: performance.now(), outcome: 'pending'};
+    shutdownStages.push(stage);
+    try {
+      await action();
+      stage.outcome = 'fulfilled';
+    } catch (error) {
+      stage.outcome = 'rejected';
+      throw error;
+    } finally { stage.end = performance.now(); }
+  }
   const recordCleanupFailure = (error) => { if (!failures.includes(error)) failures.push(error); };
 
   const requireState = (expected) => {
@@ -91,15 +103,22 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
       operation = perform(command).finally(() => { operation = null; });
       return operation;
     },
+    shutdownReceipts(origin) {
+      return shutdownStages.map(({name, start, end, outcome}) => {
+        const times = 'startMs=' + Math.floor(start - origin) +
+          (end === undefined ? '' : '; endMs=' + Math.floor(end - origin));
+        return {name, code: outcome, message: times};
+      });
+    },
     stop() {
       stopping = true;
       shutdown ??= (async () => {
-        try { await operation; } catch { /* The operation caller retains its first failure. */ }
-        try { await service?.close(); } catch (error) { recordCleanupFailure(error); }
-        try { await deployment?.close(); } catch (error) { recordCleanupFailure(error); }
+        try { await (operation && observeStage('operation', () => operation)); } catch { /* The operation caller retains its first failure. */ }
+        try { if (service) await observeStage('service-close', () => service.close()); } catch (error) { recordCleanupFailure(error); }
+        try { if (deployment) await observeStage('deployment-close', () => deployment.close()); } catch (error) { recordCleanupFailure(error); }
         // A createRuntime/graph failure may have acquired nothing returnable.
         // A prior cleanup failure stays a failure even if this stop is a no-op.
-        try { await runtime?.stop(); } catch (error) { recordCleanupFailure(error); }
+        try { if (runtime) await observeStage('runtime-stop', () => runtime.stop()); } catch (error) { recordCleanupFailure(error); }
         state = 'stopped';
         if (failures.length) throw new AggregateError(failures, 'Demo node cleanup incomplete');
       })();
