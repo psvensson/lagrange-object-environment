@@ -77,6 +77,8 @@ same read context, bound opener and callbacks. The follow handles are transient
 and return `{stop, signal, done}`. A failed initial read or failed initial
 render rejects the follow start. If retirement also fails independently, the
 startup error remains the cause and first member of the reported AggregateError.
+Independent failures keep their positions even if they throw the same value.
+Observing one rejected lease receipt again during retirement counts once.
 Later errors are passed to the required
 `onError` callback, then follow terminates. No implicit fallback is attempted.
 

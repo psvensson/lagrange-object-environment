@@ -245,17 +245,17 @@ function createThemeResolver({readObject} = {}) {
     let ready;
     const startup = new Promise(resolve => { ready = resolve; });
 
-    function leaseEnded(error) {
+    function leaseEnded(error, fromRejectedReceipt) {
       if (controller.signal.aborted || failure) return;
-      failure = {error};
+      failure = {error, fromRejectedReceipt};
       stop(); // Interrupt even a held initial read or host callback.
     }
 
     async function acquire() {
       lease = await openObservation({imageId, signal: controller.signal});
       lease.done.then(
-        () => leaseEnded(new ThemeResolutionError('Theme observation ended unexpectedly')),
-        leaseEnded,
+        () => leaseEnded(new ThemeResolutionError('Theme observation ended unexpectedly'), false),
+        error => leaseEnded(error, true),
       );
     }
 
@@ -309,8 +309,9 @@ function createThemeResolver({readObject} = {}) {
       try {
         await retirement;
       } catch (error) {
-        // The lease may reject with the same failure already reported.
-        if ((!failure || error !== failure.error) && !errors.includes(error)) errors.push(error);
+        // Retirement awaits the same stable lease.done already observed at
+        // acquisition. Only that receipt can repeat the winning failure.
+        if (!failure?.fromRejectedReceipt) errors.push(error);
       }
       if (failure && !initialized) {
         if (errors.length === 0) throw failure.error;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {getEventListeners} from 'node:events';
 import {readFileSync} from 'node:fs';
+import {createSharedObservationFeed} from '../src/image-observation.js';
 import {controlledObservation} from './support/controlled-observation.js';
 import {createThemeResolver, ThemeResolutionError} from '../src/theme-resolver.js';
 
@@ -511,4 +512,73 @@ test('B1 a failed reporter and independent retirement rejection remain observabl
   });
   assert.equal(f.errors.length, 1);
   assert.equal(f.errors[0].name, 'AuthorityError');
+});
+
+for (const reason of [new Error('shared read and retirement reason'), undefined]) {
+  test(`B1 independent read and retirement can throw the same ${typeof reason}`, async () => {
+    const held = gate();
+    const f = makeFixture({beforeRead() { throw reason; }, async onStop() {
+      await held.pending;
+      throw reason;
+    }});
+    const starting = f.resolver.followCatalogDefault(f.options);
+    await settleUntil(f.observation.stopped, 'retirement after failed read');
+    held.release();
+    await assert.rejects(starting, error => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, reason);
+      assert.deepEqual(error.errors, [reason, reason]);
+      return true;
+    });
+  });
+}
+
+test('B1 one rejected lease receipt during a held read preserves NaN once', async () => {
+  const reading = gate(), release = gate();
+  const f = makeFixture({async beforeRead() { reading.release(); await release.pending; }});
+  const starting = f.resolver.followCatalogDefault(f.options);
+  await reading.pending;
+  f.observation.fail(NaN);
+  try { await assert.rejects(starting, Number.isNaN); }
+  finally { release.release(); }
+});
+
+test('B1 reporter and independent lease retirement can reject with the same reason', async () => {
+  const reason = new Error('shared reason');
+  const f = makeFixture({onStop() { throw reason; }});
+  const following = await f.resolver.followCatalogDefault({...f.options, onError(error) {
+    f.errors.push(error);
+    throw reason;
+  }});
+  f.observation.end();
+  await assert.rejects(following.done, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [reason, reason]);
+    return true;
+  });
+  assert.equal(f.errors.length, 1);
+});
+
+test('B1 one feed failure delivered to both a waiting iterator and its receipt reports once', async () => {
+  const f = makeFixture(), waiting = gate(), resume = gate();
+  const feed = createSharedObservationFeed({intervalMs: 0, async poll(cursor) {
+    if (cursor) await resume.pending;
+    return {cursor: 'opaque:anchor', events: []};
+  }});
+  const following = await f.resolver.followCatalogDefault({...f.options, async openObservation({signal}) {
+    const lease = await feed.open({signal});
+    return {...lease, changes: {[Symbol.asyncIterator]() {
+      const iterator = lease.changes[Symbol.asyncIterator]();
+      return {next() {
+        const pending = iterator.next();
+        waiting.release();
+        return pending;
+      }};
+    }}};
+  }});
+  await waiting.pending;
+  feed.close(NaN);
+  try { await following.done; }
+  finally { resume.release(); }
+  assert.deepEqual(f.errors, [NaN]);
 });
