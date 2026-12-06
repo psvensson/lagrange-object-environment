@@ -11,6 +11,14 @@ const TOKEN_TYPES = new Map([
   ['typography.ui.family', 'fontFamily'], ['typography.ui.size', 'fontSize'],
 ]);
 
+// Only the returned follow promise identifies this attempt. Another follow can
+// share its caller's signal and even throw the very same AggregateError.
+const startupFailureParts = new WeakMap();
+export function themeStartupFailureFor(follow, rejection) {
+  const parts = startupFailureParts.get(follow);
+  return parts?.rejection === rejection ? parts : undefined;
+}
+
 class ThemeResolutionError extends Error {
   constructor(message) {
     super(message);
@@ -182,7 +190,12 @@ function createThemeResolver({readObject} = {}) {
   // this owner; all values come from fresh authorized reads.
   const FOLLOW_STOPPED = Symbol('Theme follow stopped');
 
-  async function followResolved({imageId, readCurrent, openObservation, onUpdate, onError, signal}) {
+  function followResolved(options) {
+    const follow = runFollow(options, parts => startupFailureParts.set(follow, parts));
+    return follow;
+  }
+
+  async function runFollow({imageId, readCurrent, openObservation, onUpdate, onError, signal}, recordStartupFailure) {
     if (typeof openObservation !== 'function') throw new TypeError('Theme follow requires a bound openObservation');
     requireTheme(typeof imageId === 'string' && imageId.length > 0, 'Theme follow requires imageId');
     if (typeof onUpdate !== 'function' || typeof onError !== 'function') {
@@ -301,8 +314,12 @@ function createThemeResolver({readObject} = {}) {
       }
       if (failure && !initialized) {
         if (errors.length === 0) throw failure.error;
-        throw new AggregateError([failure.error, ...errors], 'Theme startup and lease retirement failed',
+        // Before initialization onError has not run. The only secondary error
+        // is the independent rejection of retirement.
+        const rejection = new AggregateError([failure.error, ...errors], 'Theme startup and lease retirement failed',
           {cause: failure.error});
+        recordStartupFailure(Object.freeze({rejection, original: failure.error, retirement: errors[0]}));
+        throw rejection;
       }
       if (errors.length === 1) throw errors[0];
       if (errors.length) throw new AggregateError(errors, 'Theme reporting and lease retirement failed', {cause: errors[0]});

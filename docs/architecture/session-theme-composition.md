@@ -151,7 +151,10 @@ Failure has one ordered record: original Theme/start/style error, optional
 withdrawal error, optional reporter error, then an independent follow/lease
 retirement error if one occurs. The reporter receives the
 original error or an `AggregateError` containing original plus withdrawal error.
-It is never called recursively to report its own failure. `start` (when startup
+When an initial read and lease retirement both fail, the resolver identifies
+the two failures for that specific follow attempt. An aggregate thrown by the
+read itself retains its identity, including one originating in another follow.
+The reporter is never called recursively to report its own failure. `start` (when startup
 failed) and `done` reject with the same recorded follow failure: preserve the
 original error object if it is the only failure, otherwise use an `AggregateError`
 with the original as `cause` and ordered underlying errors. Failed startup

@@ -42,7 +42,7 @@ async function bounded(promise) {
   }
 }
 
-function fixture({directDestroy = false} = {}) {
+function fixture({directDestroy = false, wrapResolver = resolver => resolver} = {}) {
   const records = new Map(STOCK.map(token => [`token/${token.path}`, {
     slots: {format: text('environment-design-token/v1'), path: text(token.path), type: text(token.type),
       value: typeof token.value === 'number' ? {kind: 'integer', value: String(token.value)} : text(token.value)},
@@ -106,7 +106,7 @@ function fixture({directDestroy = false} = {}) {
       return hooks.retire?.();
     })});
   }
-  const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, themeResolver: resolver,
+  const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, themeResolver: wrapResolver(resolver),
     onThemeError(error) { reports.push(error); return hooks.report?.(error); }});
   return {records, hooks, styles, reports, reads, anchors, observations, order,
     authority, session, fake, rendererAdapter, resolver, lifecycle,
@@ -498,4 +498,72 @@ test('B1 clean close cancels startup promptly but still joins held lease retirem
   read.resolve();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.styles, []);
+});
+
+for (const hostFails of [false, true]) {
+  test(`B1 initial read and lease retirement retain separate causes when host fails: ${hostFails}`, async () => {
+    const f = fixture({wrapResolver: resolver => ({...resolver, followCatalogDefault(options) {
+      const follow = resolver.followCatalogDefault(options);
+      follow.catch(error => {
+        // An observer of the public AggregateError cannot replace the original
+        // read or retirement failure recorded by this attempt.
+        error.errors = [];
+        error.cause = 'changed by observer';
+      });
+      return follow;
+    }})});
+    const read = new AggregateError([new Error('inner')], 'Theme startup and lease retirement failed');
+    const cleanup = new Error('retire');
+    const withdrawal = new Error('withdraw');
+    const report = new Error('report');
+    const held = deferred();
+    let closing;
+    f.hooks.read = () => { throw read; };
+    f.hooks.retire = () => held.promise;
+    if (hostFails) {
+      f.hooks.style = () => { throw withdrawal; };
+      f.hooks.report = () => { closing = f.lifecycle.close(); throw report; };
+    }
+
+    const startup = f.lifecycle.start(f.options);
+    let settled = false;
+    startup.catch(() => { settled = true; });
+    await until(() => f.order.includes('retire'), 'read failure awaiting retirement');
+    assert.equal(settled, false);
+    held.reject(cleanup);
+    let terminal;
+    await assert.rejects(bounded(startup), error => {
+      terminal = error;
+      assert.equal(error.cause, read);
+      assert.deepEqual(error.errors, hostFails ? [read, withdrawal, report, cleanup] : [read, cleanup]);
+      return true;
+    });
+    assert.equal(f.reports.length, 1);
+    if (hostFails) {
+      assert.equal(f.reports[0].cause, read);
+      assert.deepEqual(f.reports[0].errors, [read, withdrawal]);
+    } else assert.equal(f.reports[0], read);
+    await assert.rejects(f.lifecycle.done, error => error === terminal);
+    await assert.rejects(closing ?? f.lifecycle.close(), error => error === terminal);
+  });
+}
+
+test('B1 a bootstrap error from another follow sharing the same signal stays intact', async () => {
+  let otherFailure;
+  const f = fixture({wrapResolver: resolver => ({...resolver, followCatalogDefault(options) {
+    return resolver.followCatalogDefault({...options, async openObservation() {
+      try { await resolver.followCatalogDefault(options); }
+      catch (error) { otherFailure = error; throw error; }
+      assert.fail('nested follow unexpectedly opened');
+    }});
+  }})});
+  const read = new Error('nested read');
+  const cleanup = new Error('nested retirement');
+  f.hooks.read = () => { throw read; };
+  f.hooks.retire = () => { throw cleanup; };
+  await assert.rejects(f.lifecycle.start(f.options), error => error === otherFailure);
+  assert.deepEqual(otherFailure.errors, [read, cleanup]);
+  assert.equal(f.reports[0], otherFailure);
+  await assert.rejects(f.lifecycle.done, error => error === otherFailure);
+  await assert.rejects(f.lifecycle.close(), error => error === otherFailure);
 });
