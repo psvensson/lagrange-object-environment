@@ -27,8 +27,8 @@ bootstrap, authentication and actual cluster acceptance are separate from the
 native transport/window proofs.
 
 The [local source-development launcher](examples/native-cluster/README.md)
-explicitly selects the [measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
-`22b502ad` (manifest version `0.4.2`, selected on 2026-11-29) with Images
+explicitly selects [Lagrange main as of 2026-12-06](https://github.com/psvensson/lagrange/commit/1fa3d38a02b668e35f59355175af7e2c2eea47fc)
+(`1fa3d38a`, manifest version `0.4.3`) with Images
 `dc4266c`. Its local research configuration runs three processes on one physical
 host, assigns three distinct modeled host identities and declares a host count
 of three on the seed, following the
@@ -36,14 +36,14 @@ of three on the seed, following the
 Provenance reports physical and modeled topology separately; this configuration
 does not establish physical three-host resilience. The
 [first accepted source journey](docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
-passed at PR #116 head `64c8d17` in 142.772 seconds, including the actual mapped
+used Lagrange `22b502ad` and passed at PR #116 head `64c8d17` in 142.772 seconds, including the actual mapped
 CLI, native navigation/denial/revocation, unchanged history and clean closure.
 The fixed bounds remain 600 seconds through mapped CLI startup and 900 seconds
 overall, with semantic cancellation at 885 seconds. Ordinary checks passed on
 that head after one Node-job retry. Later heads must pass their own required
 exact-head checks before merge.
 The launcher retains the canonical seed `/readyz` gate and bounded first/latest
-public readiness observations. Earlier failed trials, including this candidate's
+public readiness observations. Earlier failed trials, including the November 29 candidate's
 shared-host/count-one trial in PR #115, retain their original topology and
 160-second startup bound. The automatic PR/main
 source gate and the separately invoked published-package

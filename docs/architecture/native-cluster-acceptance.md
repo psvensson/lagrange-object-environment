@@ -1,6 +1,9 @@
 # Native cluster acceptance
 
-**Current status:** the source-development local research journey passed on
+The source development gate selects Lagrange main at `1fa3d38a` (2026-12-06)
+and Images `dc4266c`. Each OE head runs the journey with its pinned pair.
+
+The first accepted source-development local research journey passed on
 2026-11-29 at [OE PR #116](https://github.com/psvensson/lagrange-object-environment/pull/116)
 head `64c8d17c657341523cd626c73b865588de2c956e` in 142.772 seconds.
 [Source run 46258000164](https://github.com/psvensson/lagrange-object-environment/actions/runs/46258000164)
@@ -24,7 +27,7 @@ process proofs retain their narrower scope.
 
 | Lane | Trigger | Exact runtime identity | Images |
 | --- | --- | --- | --- |
-| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `1fa3d38a02b668e35f59355175af7e2c2eea47fc`, manifest version `0.4.3` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | `Published package acceptance (manual) / published-native-cluster` | Explicit `workflow_dispatch` | Locked `lagrange-server@0.4.0`, gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 This is a deliberate development-acceptance contract. The manual package proof
@@ -36,7 +39,7 @@ test is not evidence that the live journey ran.
 The current native portable artifact and automatic JS/source-development
 consumers agree on Images `dc4266c`. The manual historical package lane keeps
 its own `caf72f2` identity. Manifest admission checks each selected version
-independently: source `0.4.2` and published package `0.4.0`. Tagged runtime
+independently: source `0.4.3` and published package `0.4.0`. Tagged runtime
 selection, exact revision and Images pairing remain required in both lanes.
 
 ## Static catalog appearance acceptance (top.1)
@@ -106,18 +109,11 @@ ignored source additions, the tracked lock and the declared public entry.
 Installed root dependencies are permitted. Source mode does not resolve the
 published package; failures do not select an alternative backend.
 
-The current trial fixes the performance candidate selected on 2026-11-29 to the
-exact source identity above, even if its upstream branch advances. The
-[retained warm GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
-identifies `22b502ad` as the measured candidate against control `9fe9e47ba`.
-Those transaction measurements concern a ready cluster; they do not establish
-this one-host fresh startup or the native application journey. Its manifest
-still says `0.4.2`, so the version alone does not distinguish it from the prior
-PR #240 `7d0229e`, main `ab347e9` or release `657b7e3` snapshots. The
-public embedding, host/formation configuration and readiness contract remain
-compatible with the existing harness. Upstream changes do not establish a live
-Object Environment result; this fresh-directory proof still requires its own
-exact-source execution and does not cover retained restart.
+The December 6 selection pins upstream main by commit. The November 29
+performance measurements and the first accepted local native run used the
+previous pin, `22b502ad`. See the [accepted source record](#first-accepted-local-research-journey-2026-11-29)
+for its timings and the [upstream GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
+for the warm transaction measurements.
 
 The source configuration now follows the upstream
 [`lab-single-host` research recipe at `82d82582`](https://github.com/psvensson/lagrange/blob/82d82582840a6c68203f5157c4cfb29ff10a56ef/test/distributed/harness/real-product-deployer-lagrange.js):
@@ -169,7 +165,7 @@ Workers start sequentially. The cohort requires exactly the expected three
 active node IDs and retains all worker liveness checks. It then reads only the
 seed's public `/readyz`, because that node's application handle installs and
 serves the graph. The
-[pinned public probe contract](https://github.com/psvensson/lagrange/blob/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778/docs/bootstrap-readiness-probes.md)
+[pinned public probe contract](https://github.com/psvensson/lagrange/blob/1fa3d38a02b668e35f59355175af7e2c2eea47fc/docs/bootstrap-readiness-probes.md)
 owns readiness. OE does not infer it from membership, leases or private
 publication rows.
 
@@ -388,7 +384,7 @@ observed the three expected active members and made 577 readiness attempts.
 The last seed result was `ready: false` at 159897 ms; the original 160-second
 startup deadline ended the trial before graph installation or native launch.
 The retained receipt and artifact digest are recorded in that PR. This failed
-release trial does not determine the current performance candidate's outcome.
+release trial does not determine the November 29 performance candidate's outcome.
 
 PR #112 also records its separate installed `0.4.2` package failure at
 `runtime-start`. This source-only trial retains the historical `0.4.0` package

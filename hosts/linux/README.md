@@ -60,9 +60,8 @@ SSO remain outside this viewer. See
 For a fresh local development graph, use the
 [source-development launcher](../../examples/native-cluster/README.md) with
 explicit `--lagrange-checkout` and `--host-id`. It selects Lagrange
-`22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`
-([measured performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
-selected on 2026-11-29, manifest version `0.4.2`) and Images
+[`1fa3d38a02b668e35f59355175af7e2c2eea47fc`](https://github.com/psvensson/lagrange/commit/1fa3d38a02b668e35f59355175af7e2c2eea47fc)
+(main on 2026-12-06, manifest version `0.4.3`) and Images
 `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`, starts three separate processes on
 one physical host, and follows the documented local research topology with
 three distinct modeled host identities and a seed-only declared host count of
@@ -72,7 +71,7 @@ once. Evidence distinguishes the one physical host from the three modeled
 identities. Configured replication count three does not establish an achieved
 voter target or physical three-host resilience.
 
-This source configuration passed
+The November 29 configuration with Lagrange `22b502ad` passed
 [live acceptance at PR #116 head `64c8d17`](../../docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
 in 142.772 seconds, including real Images installation, actual CLI mapping at
 131.189 seconds, native navigation/denial/revocation, independent unchanged
