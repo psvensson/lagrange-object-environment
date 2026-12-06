@@ -53,6 +53,9 @@ export function serveDemoWorker({initialize, endpoint = process, shutdownMs = 10
         const elapsedMs = Math.max(0, Math.floor(performance.now() - started));
         const error = new Error(`stage=${stage}; boundMs=${shutdownMs}; elapsedMs=${elapsedMs}`);
         error.code = 'OE_DEMO_SHUTDOWN_CEILING';
+        try {
+          if (lifecycle) error.errors = lifecycle.shutdownReceipts(started);
+        } catch { /* Retain the outer ceiling even if observation fails. */ }
         try { report(error, 'shutdown-ceiling'); }
         finally { endpoint.exit(1); }
       }, shutdownMs);

@@ -7,6 +7,8 @@ import {writeDemoDiagnostic} from '../../../examples/native-cluster/demo-diagnos
 
 const [mode, log] = process.argv.slice(2);
 const ceilingFixture = mode.startsWith('ceiling-');
+const seedFixture = ['ceiling-service-held', 'ceiling-deployment-held', 'ceiling-all-return'].includes(mode);
+const hold = () => new Promise(() => {});
 const evidenceDirectory = join(dirname(log), 'evidence');
 mkdirSync(evidenceDirectory, {mode: 0o700});
 const record = (text) => appendFileSync(log, text + '\n');
@@ -18,11 +20,16 @@ if (mode.startsWith('send-')) process.send = (message, callback) => {
   return false;
 };
 const runtime = {
-  async start() { record('start-enter'); if (mode === 'slow-start') await sleep(80); record('started'); },
+  async start() {
+    record('start-enter');
+    if (mode === 'ceiling-operation-held') await hold();
+    if (mode === 'slow-start') await sleep(80);
+    record('started');
+  },
   async stop() {
     record('runtime-close');
     if (mode === 'ceiling-stop-held') await new Promise(() => {});
-    if (['ceiling-return-live', 'ceiling-reject-live'].includes(mode)) setInterval(() => {}, 1000);
+    if (['ceiling-return-live', 'ceiling-reject-live', 'ceiling-all-return'].includes(mode)) setInterval(() => {}, 1000);
     if (mode === 'ceiling-reject-live') {
       record('runtime-rejected'); throw new Error('fixture-stop-rejected');
     }
@@ -37,7 +44,7 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
   if (mode === 'ceiling-init-held') await new Promise(() => {});
   if (mode === 'slow-init') await sleep(80);
   record('initialized');
-  return createDemoNodeLifecycle({configuration: {}, role: mode === 'joiner' || ceilingFixture ? 'joiner' : 'seed',
+  return createDemoNodeLifecycle({configuration: {}, role: mode === 'joiner' || (ceilingFixture && !seedFixture) ? 'joiner' : 'seed',
     evidenceDirectory, createRuntime: () => runtime,
     async createDeployment() {
       record('installed');
@@ -47,6 +54,7 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
         async revoke() { record('revoke-enter'); if (mode === 'slow-revoke') await sleep(80); },
         async close() {
         record('deployment-close');
+        if (mode === 'ceiling-deployment-held') await hold();
         if (mode === 'cleanup-errors') {
           const error = new Error('image-cleanup'); error.cause = error;
           throw new AggregateError(Array(30).fill(error), 'many-image-cleanups');
@@ -57,6 +65,11 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
       async listen() { record('listen-enter'); if (mode === 'slow-listen') await sleep(80);
         record('listening'); return {host: '127.0.0.1', port: 1234, secure: false}; },
       async close() { record('service-close');
+        if (mode === 'ceiling-service-held') await hold();
+        if (mode === 'ceiling-deployment-held') {
+          await sleep(30);
+          throw new Error('fixture-service-close');
+        }
         if (mode === 'diagnostic-bounds') {
           throw new AggregateError(Array.from({length: 30}, () => {
             const error = new Error('\u0000'.repeat(30000));

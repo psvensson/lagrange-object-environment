@@ -72,17 +72,32 @@ async function ownedWorker(t, mode = 'normal') {
   };
 }
 
-for (const [mode, stage, receipt] of [
-  ['ceiling-init-held', 'initialization-pending', 'initialize'],
-  ['ceiling-stop-held', 'lifecycle-pending', 'runtime-close'],
-  ['ceiling-return-live', 'lifecycle-fulfilled', 'runtime-returned'],
-  ['ceiling-reject-live', 'lifecycle-rejected', 'runtime-rejected'],
+for (const [mode, stage, receipt, prefix] of [
+  ['ceiling-init-held', 'initialization-pending', 'initialize', []],
+  ['ceiling-stop-held', 'lifecycle-pending', 'runtime-close', [['runtime-stop', 'pending']]],
+  ['ceiling-operation-held', 'lifecycle-pending', 'start-enter', [['operation', 'pending']]],
+  ['ceiling-service-held', 'lifecycle-pending', 'service-close', [['service-close', 'pending']]],
+  ['ceiling-deployment-held', 'lifecycle-pending', 'deployment-close',
+    [['service-close', 'rejected'], ['deployment-close', 'pending']]],
+  ['ceiling-all-return', 'lifecycle-fulfilled', 'runtime-returned',
+    [['service-close', 'fulfilled'], ['deployment-close', 'fulfilled'], ['runtime-stop', 'fulfilled']]],
+  ['ceiling-return-live', 'lifecycle-fulfilled', 'runtime-returned', [['runtime-stop', 'fulfilled']]],
+  ['ceiling-reject-live', 'lifecycle-rejected', 'runtime-rejected', [['runtime-stop', 'rejected']]],
 ]) {
-  test(`the actual private shutdown ceiling reports ${stage}`, {timeout: 5000}, async (t) => {
+  test(`the actual private shutdown ceiling reports ${mode}`, {timeout: 5000}, async (t) => {
     const worker = await ownedWorker(t, mode);
     if (mode === 'ceiling-init-held') {
       await worker.until(async () => (await worker.events()).includes('initialize'));
-    } else { await worker.ready(); await worker.request(1, 'start'); }
+    } else {
+      await worker.ready();
+      if (mode === 'ceiling-operation-held') {
+        worker.child.send({id: 1, command: 'start'});
+        await worker.until(async () => (await worker.events()).includes('start-enter'));
+      } else {
+        await worker.request(1, 'start');
+        if (prefix.some(([name]) => name === 'service-close')) await worker.request(2, 'install');
+      }
+    }
     worker.child.kill('SIGTERM');
     await worker.until(async () => (await worker.events()).includes(receipt));
     assert.deepEqual(await worker.close, {code: 1, signal: null});
@@ -92,7 +107,7 @@ for (const [mode, stage, receipt] of [
     const ceiling = worker.records.filter((record) => record.phase === 'shutdown-ceiling');
     assert.equal(ceiling.length, 1);
     assert.equal(ceiling[0].event, 'demo-worker-failure');
-    assert.equal(ceiling[0].errors.length, 1);
+    assert.deepEqual(ceiling[0].errors.slice(1).map(({name, code}) => [name, code]), prefix);
     const error = ceiling[0].errors[0];
     assert.equal(error.name, 'Error');
     assert.equal(error.code, 'OE_DEMO_SHUTDOWN_CEILING');
@@ -101,12 +116,25 @@ for (const [mode, stage, receipt] of [
     assert.equal(match[1], stage);
     assert.equal(Number(match[2]), 250);
     assert.ok(Number.isSafeInteger(Number(match[3])) && Number(match[3]) >= 0);
+    let previousEnd = 0;
+    for (const {code, message} of ceiling[0].errors.slice(1)) {
+      const timing = /^startMs=(\d+)(?:; endMs=(\d+))?$/.exec(message);
+      assert.ok(timing, 'only monotonic shutdown offsets may enter the receipt');
+      const start = Number(timing[1]);
+      assert.ok(start >= previousEnd && start <= Number(match[3]));
+      assert.equal(timing[2] === undefined, code === 'pending');
+      if (timing[2] !== undefined) {
+        previousEnd = Number(timing[2]);
+        assert.ok(previousEnd >= start && previousEnd <= Number(match[3]));
+        if (mode === 'ceiling-deployment-held') assert.ok(previousEnd - start >= 20);
+      }
+    }
     if (mode === 'ceiling-reject-live') {
       assert.deepEqual(worker.records.map((record) => record.phase), ['cleanup', 'shutdown-ceiling']);
       assert.ok(worker.records[0].errors.some((error) => error.message === 'fixture-stop-rejected'));
     } else assert.equal(worker.records.length, 1);
 
-    if (mode === 'ceiling-return-live') {
+    if (mode === 'ceiling-return-live' || mode === 'ceiling-deployment-held') {
       // This is the admitted record written by the actual worker over FD 4,
       // not a constructed diagnostic standing in for the production channel.
       const directory = join(worker.root, 'export');
