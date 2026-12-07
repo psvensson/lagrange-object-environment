@@ -634,3 +634,15 @@ restoration, a single explicit Refresh must recover the latest color, Project,
 selection and history. The final independent public snapshot must contain
 exactly the four expected writes and their intermediate revision payloads.
 The static source acceptance still requires full before/after equality.
+
+The optional `Native live source acceptance` workflow reuses the admitted
+three-process launcher, its guarded startup and shutdown, and the same mapped
+GTK action. The production `view --live` executable runs first using the
+private read-only credential. In the action phase the parent requests three
+one-shot private seed commands: update, restrict, and restore. The seed checks
+the second window's single shared anchor against the preceding executable's
+anchor, plus delivery of the distinct visible changes and the reached read
+refusal. The parent compares both independent verified snapshots. The same
+source identities, bounds, closure receipts, and sanitized artifact export
+apply. The automatic static source gate continues to compare the original
+two snapshots for exact equality.

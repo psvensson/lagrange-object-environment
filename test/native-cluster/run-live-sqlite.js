@@ -10,7 +10,7 @@ import {openDevelopmentImage} from '../../examples/native-cluster/deployment.js'
 import {createDemoSnapshotReader, createDemoSnapshotWriter} from '../../examples/native-cluster/demo-snapshot-evidence.js';
 import {createImageReadService} from '../../hosts/image-read-service/server.js';
 import {createSqliteApplicationRuntime} from '../support/sqlite-application-runtime.js';
-import {installLiveAcceptance} from './live-writer.js';
+import {installLiveAcceptance} from '../../examples/native-cluster/live-acceptance-writer.js';
 import {assertLiveDelta, runLiveAction, startLiveAction} from './live-gtk-journey.js';
 
 export async function runLiveSqlite(testBinary, imagesRuntime, parentDirectory = tmpdir()) {

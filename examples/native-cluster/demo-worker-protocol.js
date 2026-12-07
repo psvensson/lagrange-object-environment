@@ -83,7 +83,7 @@ export function serveDemoWorker({initialize, endpoint = process, shutdownMs = 10
   endpoint.on('message', (message) => {
     const valid = message && Object.keys(message).length === 2 &&
       Number.isSafeInteger(message.id) && message.id > lastId &&
-      ['start', 'members', 'install', 'snapshot', 'revoke'].includes(message.command);
+      ['start', 'members', 'install', 'snapshot', 'revoke', 'live-update', 'live-restrict', 'live-restore'].includes(message.command);
     if (!valid || !lifecycle || stopping) { fail(new Error('Invalid demo command')); return; }
     lastId = message.id;
     void lifecycle.run(message.command).then(

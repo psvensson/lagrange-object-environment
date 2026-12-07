@@ -1,11 +1,11 @@
 // Private acceptance capability. The viewer keeps its ordinary read credential.
 // Each phase can execute once and takes no subject, token, value or authority.
 import assert from 'node:assert/strict';
-import {BLOCK, IMAGE, PROJECT} from '../../examples/native-cluster/deployment.js';
+import {BLOCK, IMAGE, PROJECT} from './deployment.js';
 
 export const LIVE_COLORS = Object.freeze({changed: '#84352a', recovered: '#29704c'});
 
-export async function installLiveAcceptance({api, runtime, adapter, nonce, restrictReader}) {
+export async function installLiveAcceptance({api, runtime, adapter, nonce, restrictReader}, expectedAnchors = 1) {
   const {images} = runtime;
   const catalog = await images.getObject(IMAGE, 'environment/catalog');
   const derived = await images.getObject(IMAGE, catalog.slots.defaultTheme.objectId);
@@ -70,7 +70,7 @@ export async function installLiveAcceptance({api, runtime, adapter, nonce, restr
   return {viewerAdapter, control: Object.freeze({
     async update() {
       assert.equal(state, 'baseline'); state = 'updating';
-      assert.equal(anchors, 1, 'three consumers share the real observation run');
+      assert.equal(anchors, expectedAnchors, 'each Viewer shares exactly one real observation run');
       const project = await adapter.readProject({imageId: IMAGE, projectId: PROJECT, authority: writer});
       const renamed = await adapter.renameProject({imageId: IMAGE, projectId: PROJECT,
         name: 'Live project ' + nonce, versionToken: project.versionToken, authority: writer});

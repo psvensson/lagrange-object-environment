@@ -11,14 +11,14 @@ function observed(stdout) {
     .filter(line => line.startsWith('NATIVE_LIVE_')).map(line => line.slice('NATIVE_LIVE_'.length));
 }
 
-export function startLiveAction({testBinary, endpoint, credentialFile, runDirectory, oracle}) {
-  return ownedProcess(testBinary, ['--ignored', '--exact', actionName, '--nocapture', '--test-threads=1'],
+export function startLiveAction({testBinary, endpoint, credentialFile, runDirectory, oracle, startAction = ownedProcess}) {
+  return startAction(testBinary, ['--ignored', '--exact', actionName, '--nocapture', '--test-threads=1'],
     {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C',
       OE_CLUSTER_ENDPOINT: endpoint, OE_CLUSTER_CREDENTIAL: credentialFile,
       OE_LIVE_RESTORED: join(runDirectory, 'restored'), OE_LIVE_ORACLE: oracle}});
 }
 
-export async function runLiveAction({action, runDirectory, control, deadline, signal, onMapped = () => {}}) {
+export async function runLiveAction({action, runDirectory, control, deadline, signal, onMapped = () => {}, writeMarker = writeFile}) {
   const end = () => Math.min(deadline, performance.now() + 40_000);
   async function phase(index) {
     signal.throwIfAborted();
@@ -37,7 +37,10 @@ export async function runLiveAction({action, runDirectory, control, deadline, si
   await phase(2);
   await control.restore(end());
   signal.throwIfAborted();
-  await writeFile(join(runDirectory, 'restored'), 'restored\n', {mode: 0o600, flag: 'wx'});
+  const waiting = await action.until(({stdout, exited}) => ({phases: observed(stdout), exited}),
+    Math.max(1, end() - performance.now()), 'native still mapped before Refresh');
+  assert.deepEqual(waiting, {phases: phases.slice(0, 3), exited: false});
+  await writeMarker(join(runDirectory, 'restored'), 'restored\n', {mode: 0o600, flag: 'wx'});
   await phase(3);
   const closed = await action.until(({exited, status, stdout}) => exited && {status, phases: observed(stdout)},
     Math.max(1, end() - performance.now()), 'native live teardown');
