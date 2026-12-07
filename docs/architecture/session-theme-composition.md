@@ -1,8 +1,8 @@
 # Session-scoped live Theme composition (T6)
 
-Status: **browser/JavaScript implementation; native Session binding remains separate**.
+Status: **synchronous browser composition and acknowledged native composition**.
 Owner: `SessionThemeLifecycle` (`src/session-theme-lifecycle.js`).
-Bead: `lagrange-object-environment-0k7.4`.
+Beads: `lagrange-object-environment-0k7.4` (browser), `lagrange-object-environment-top.4` C1 (native).
 Source baseline: Object Environment `main@1dc8adb342d6fc486813b245cb10c67bfd005e94`.
 Decision basis: ADR 0015, ADR 0011 and existing T4/T5 contracts.
 
@@ -19,9 +19,9 @@ The native JS renderer port exposes only six lifecycle operations, while
 `LinuxRendererAdapter.set_resolved_tokens` must run on the GTK-owning thread.
 The separate [NativeStylePort](native-style-bridge.md) now supplies acknowledged
 scalar apply/withdrawal and retirement over that port's existing GTK queue.
-This lifecycle remains **browser/JavaScript composition only**: its synchronous
-setter contract does not accept the native control's Promise. Native Session
-adoption remains separate and changes no renderer-neutral Theme meaning.
+A native host opts into this acknowledged protocol by passing its actual
+`nativeStyle` control alongside the actual adapter. The browser uses its
+synchronous setter. Both paths use the same factory and privately owned Compositor.
 
 ## Single owner and construction boundary
 
@@ -31,7 +31,7 @@ It delegates Theme semantics to ThemeResolver, view state and resource-error
 mapping to the existing Compositor, and CSS realization to the host adapter.
 It neither selects a profile nor provisions an image.
 
-The factory receives a canonical `Session`, its fresh browser `rendererAdapter`,
+The factory receives a canonical `Session`, its fresh `rendererAdapter`,
 the existing `themeResolver`, and a synchronous `onThemeError` reporter. It
 creates the canonical Compositor internally with `createCompositor`, keeping
 that raw object private. It publishes a frozen forwarding facade with the same
@@ -59,7 +59,7 @@ or prepopulate it with views outside this composition. Existing hosts that do
 not opt in retain their existing lifecycle. The new API is reusable composition,
 not a claim that every production host has already adopted it.
 
-Public API:
+Browser API:
 
 ```js
 const lifecycle = createSessionThemeLifecycle({
@@ -91,7 +91,57 @@ and leaves read binding selection with the server. Only resolved scalar tokens r
 grants do not. Absence, denial or invalid catalog state never selects a palette
 from code. The tagged selection is explicit and image-local.
 
-## Start and terminal follow result
+## Native attempts and whole-Session close
+
+```js
+const lifecycle = createSessionThemeLifecycle({
+  session, rendererAdapter, nativeStyle, themeResolver, onThemeError,
+});
+let attempt = lifecycle.start(options);
+await attempt.ready;
+// On explicit Refresh, stop and join the healthy follow, then acquire and read again.
+await attempt.stop();
+attempt = lifecycle.start(options);
+await attempt.ready;
+```
+
+The native factory returns `{compositor, start, close}`. It exclusively claims
+the actual Session, actual renderer and its separate style control for their
+lifetimes. Each native `start` immediately returns a frozen
+`{ready, done, stop}` handle. `ready` resolves after the first actual GTK
+acknowledgment and active follow bootstrap. `stop()` immediately fences follow
+delivery and returns that attempt's stable `done` promise. A clean stop during
+bootstrap rejects `ready` with `SessionThemeCancelledError` and resolves
+`done` after retirement. Stop leaves an existing appearance and the port alive.
+A start during an active or retiring attempt throws synchronously. A later
+start on the same lifecycle re-anchors and re-reads on the same Compositor.
+
+Read and lease failures join an outstanding GTK setter, then request explicit
+null withdrawal. Successful withdrawal calls the synchronous `onThemeError`
+reporter once with the original error. The affected `done` and any pending
+`ready` reject after retirement. A successful retirement permits an explicit
+new attempt. A failed apply, withdrawal, reporter or independent follow retirement
+is terminal and prevents restart. A failed native operation cannot establish
+a recoverable Theme outcome. Compound errors retain their original cause and
+ordered, independent failure occurrences.
+
+`close()` and `compositor.destroy()` return the same whole-Session receipt.
+Close fences Compositor admissions and calls the real style port's `retire()`
+immediately, including during an admitted renderer operation. It joins any
+follow and outstanding style result before actual renderer destruction. A
+queued setter cancelled by that fence is clean cancellation. An already claimed
+GTK call retains its actual failure. Renderer teardown runs even after a port
+or follow error, and the close receipt preserves independent terminal failures.
+A recoverable data error belongs to its own attempt. Close needs no further
+input and a synchronous reporter may request it reentrantly.
+
+The composed native proof uses the real portable Images binding, canonical
+resolver, native style port and GTK widgets in `hosts/linux/tests/native_style_port.rs`.
+It exercises live changes, denial, withdrawal, same-handle recovery and port
+retirement with an already admitted renderer operation. Production native viewer
+wiring and the authenticated source-backed acceptance are subsequent top.4 work.
+
+## Browser start and terminal follow result
 
 The first `start` invocation owns the one startup attempt. Duplicate calls and
 calls after closure reject without reporting a Theme failure, withdrawing an
@@ -256,10 +306,9 @@ guest/GTK held apply/withdrawal proofs. It installs the control and close fences
 in the native viewer. The separate top.1 composition now resolves the real catalog
 on startup and explicit Refresh, awaits scalar application/withdrawal, and retains
 its composition across recoverable read failures. It adds no remote observation
-or canonical Session. Native lifecycle adoption must still coordinate
-these acknowledgments with ThemeResolver and this existing lifecycle owner.
-It must not pass an async setter to the synchronous browser contract or add a
-second Theme-aware Compositor. Native regression CI remains required.
+or canonical Session. The acknowledged mode above provides the canonical
+follow interaction for subsequent live viewer adoption. Native regression CI
+remains required.
 
 Per-principal ProfileResolver lookup/unique lazy creation remains separate.
 There is no shell scan, profile auto-creation, principal-as-grant or speculative

@@ -1,11 +1,12 @@
 // TEST composition only. Public portable Images + real authorized observation
-// + the production resolver/Compositor/bridge. This is not native Session T6.
+// + the canonical Session lifecycle and its actual six-op and style ports.
 import * as api from 'portable-runtime';
 import {installNativeCryptoProvider} from 'host/crypto-bootstrap';
 import {createImageClientAdapter} from 'image-client-adapter';
 import {createThemeResolver} from 'theme-resolver';
 import {ENVIRONMENT_LAYOUT} from 'theme-layout';
-import {createCompositor} from 'compositor';
+import {Session} from 'model';
+import {createSessionThemeLifecycle} from 'session-theme-lifecycle';
 
 export async function open({rendererAdapter, nativeStyle, stock}) {
   installNativeCryptoProvider();
@@ -13,12 +14,20 @@ export async function open({rendererAdapter, nativeStyle, stock}) {
   const imageId = 'native-style-proof';
   const ref = id => api.objectRef(imageId, id);
   const text = api.textValue;
-  const compositor = createCompositor({rendererAdapter});
-  let following;
+  let attempt;
   const reads = [];
   const changes = [];
   const errors = [];
-  let updates = 0;
+  const adapter = createImageClientAdapter({...api, ...runtime});
+  const themeResolver = createThemeResolver({
+    readObject(request) { reads.push(request.objectId); return adapter.readObject(request); },
+  });
+  const principal = 'bridge-proof-reader';
+  const lifecycle = createSessionThemeLifecycle({
+    session: new Session({principal}), rendererAdapter, nativeStyle, themeResolver,
+    onThemeError(error) { errors.push(error.name); },
+  });
+  const {compositor} = lifecycle;
   try {
     await runtime.images.createImage({id: imageId});
     for (const layout of [ENVIRONMENT_LAYOUT.root, ENVIRONMENT_LAYOUT.token]) {
@@ -64,14 +73,10 @@ export async function open({rendererAdapter, nativeStyle, stock}) {
       await binding.install({images: runtime.images, imageId, callableInterface: ref(binding.id + '-interface'),
         bindingId: binding.id + '-binding', blockId: binding.id});
     }
-    const authority = runtime.authority.issue({principal: 'bridge-proof-reader', grants:
+    const authority = runtime.authority.issue({principal, grants:
       ['theme', ...stock.map(value => 'token/' + value.path)].map(id => ({
         operation: 'object/read', resource: api.objectResource(imageId, id),
       }))});
-    const adapter = createImageClientAdapter({...api, ...runtime});
-    const resolver = createThemeResolver({
-      readObject(request) { reads.push(request.objectId); return adapter.readObject(request); },
-    });
     async function openObservation(options) {
       const lease = await adapter.openObservation({...options, authority, blockId: 'observe', intervalMs: 1});
       return Object.freeze({...lease, changes: {async *[Symbol.asyncIterator]() {
@@ -85,34 +90,38 @@ export async function open({rendererAdapter, nativeStyle, stock}) {
       presentationDescriptor: {kind: 'inspector', subject: ref('pane'), parameters: {
         fields: {title: text('Stored title')}, writable: ['title'], references: [ref('other')],
       }}});
-    following = await resolver.followTheme({themeRef: ref('theme'), authority, blockId: 'read',
-      openObservation,
-      async onUpdate({tokens}) { await nativeStyle.setResolvedTokens(tokens); updates++; },
-      async onError(error) { await nativeStyle.setResolvedTokens(null); errors.push(error.name); },
-    });
+    const options = {selection: {kind: 'explicit', themeRef: ref('theme')}, authority, blockId: 'read',
+      openObservation};
+    attempt = lifecycle.start(options);
+    await attempt.ready;
     return Object.freeze({
       handle: compositor.surfaceHandleForView('pane'),
-      state: () => ({updates, errors: [...errors], reads: [...reads], changes: [...changes], stopped: following.signal.aborted}),
+      state: () => ({errors: [...errors], reads: [...reads], changes: [...changes]}),
       edit: () => token('token/text.primary', foreground, '#112233'),
       // A readable Theme invalidation causes the real resolver to reach the
       // denied child. Revocation alone would not be a reliable feed trigger.
       denyDependency: () => runtime.images.putObject(imageId, {...theme,
         indexed: theme.indexed.map(value => value.objectId === 'token/text.primary' ? ref('denied-token') : value)}),
-      async close() {
-        following.stop();
-        await following.done;
-        await nativeStyle.retire();
-        await compositor.destroy();
-        await runtime.close();
+      async restore() {
+        await attempt.done.catch(() => {});
+        await runtime.images.putObject(imageId, theme);
+        attempt = lifecycle.start(options);
+        await attempt.ready;
+        return compositor.surfaceHandleForView('pane');
+      },
+      closeDuringOpen() {
+        // This actual renderer operation remains admitted until GTK next pumps.
+        const opening = compositor.openView({viewId: 'closing-pane', viewDescriptor: {kind: 'canvas'},
+          presentationDescriptor: {kind: 'inspector', subject: null, parameters: {fields: {}, references: []}}});
+        const closed = lifecycle.close();
+        return Promise.allSettled([opening, closed]).then(async ([, closure]) => {
+          try { if (closure.status === 'rejected') throw closure.reason; }
+          finally { await runtime.close(); }
+        });
       },
     });
   } catch (error) {
-    following?.stop();
-    try { await following?.done; } finally {
-      try { await nativeStyle.retire(); } finally {
-        try { await compositor.destroy(); } finally { await runtime.close(); }
-      }
-    }
+    try { await lifecycle.close(); } finally { await runtime.close(); }
     throw error;
   }
 }

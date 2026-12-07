@@ -4,7 +4,8 @@
 interaction from a JavaScript host style request to GTK application or
 withdrawal. Bead `0k7.5` supplies this bridge. Native viewer composition now uses
 it for static image-catalog selection on startup and explicit Refresh (top.1).
-Remote observation and native Session lifecycle adoption remain separate.
+The [Session Theme lifecycle](session-theme-composition.md) also consumes the
+bridge for live native attempts. Production live viewer wiring remains separate.
 
 The bridge accepts only an already resolved scalar token array or explicit null.
 `ThemeResolver` owns all reads, authorization context, inheritance and following.
