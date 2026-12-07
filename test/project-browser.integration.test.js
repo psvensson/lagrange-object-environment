@@ -79,6 +79,31 @@ async function within(promise, timeoutMs, label) {
   }
 }
 
+async function finishProjectFixture(errors, {browser, follow, compositor, runtime}) {
+  for (const close of [() => browser.close(), () => follow?.done,
+    () => compositor.destroy(), () => runtime.close()]) {
+    try { await close(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'Project fixture or teardown failed', {cause: errors[0]});
+}
+
+test('Project fixture retires every owner after a failed test and independently failed cleanup', async () => {
+  const calls = [];
+  const fail = name => async () => { calls.push(name); throw name; };
+  const follow = {get done() { return fail('follow')(); }};
+  await assert.rejects(finishProjectFixture(['primary'], {
+    browser: {close: fail('browser')}, follow,
+    compositor: {destroy: fail('compositor')}, runtime: {close: fail('runtime')},
+  }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, 'primary');
+    assert.deepEqual(error.errors, ['primary', 'browser', 'follow', 'compositor', 'runtime']);
+    return true;
+  });
+  assert.deepEqual(calls, ['browser', 'follow', 'compositor', 'runtime']);
+});
+
 function adapterClients(runtime) {
   return {
     images: runtime.images,
@@ -187,6 +212,7 @@ test('real durable Project browse -> canonical members -> separately-authorized 
   const browser = createProjectBrowser({
     adapter: browserAdapter, presentationRegistry, compositor,
   });
+  const errors = [];
   let follow = null;
 
   try {
@@ -298,14 +324,10 @@ test('real durable Project browse -> canonical members -> separately-authorized 
     assert.ok(projectReads > readsBeforeFollow, 'observation caused a fresh authorized Project read');
     assert.deepEqual(observedDescriptor.parameters.project.members.map(({key}) => key),
       ['a-local', 'm-added', 'z-cross']);
+  } catch (error) {
+    errors.push(error);
   } finally {
-    await browser.close();
-    if (follow) await follow.done;
-    try {
-      await compositor.destroy();
-    } finally {
-      await runtime.close();
-    }
+    await finishProjectFixture(errors, {browser, follow, compositor, runtime});
   }
 });
 
@@ -424,6 +446,7 @@ test('first Project rename vertical: ordinary edit-field -> view-keyed edit bind
   };
   const liveDescriptor = () => compositor.liveView(browser.viewId).presentationDescriptor;
   const freshToken = async () => (await adapter.readProject({imageId: IMAGE_A, projectId: PROJECT, authority: readAuthority()})).versionToken;
+  const errors = [];
   let follow = null;
   try {
     await shell.openWorkspace(ref(IMAGE_A, 'smalltalk/nil'), {authority: readAuthority(), readBlockId: IDS.readBlockId}).catch(() => {});
@@ -557,10 +580,9 @@ test('first Project rename vertical: ordinary edit-field -> view-keyed edit bind
     assert.equal(browser.tokenFor(liveDescriptor()), await freshToken(), 'no stale pairing overwrote the fresher one');
     const afterRace = await edit(nameKey, 'AfterRace');
     assert.equal(afterRace.error, null, 'the displayed token after the race is the current one');
+  } catch (error) {
+    errors.push(error);
   } finally {
-    await browser.close();
-    if (follow) await follow.done;
-    await compositor.destroy();
-    await runtime.close();
+    await finishProjectFixture(errors, {browser, follow, compositor, runtime});
   }
 });

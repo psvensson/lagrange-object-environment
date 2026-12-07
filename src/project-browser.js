@@ -286,7 +286,7 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
 
   // Open, explicit refresh, edit reconciliation and live invalidations all
   // pass through the same lane and the same post-presentation token check.
-  async function readAndPresent(current, subject, authority, viewDescriptor) {
+  async function readAndPresent(current, subject, authority, viewDescriptor, operation) {
     const {signal} = current;
     if (signal.aborted) return null;
     try {
@@ -320,7 +320,7 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
       return Object.freeze({viewId: PROJECT_VIEW_ID, presentationDescriptor: descriptor, failures});
     } catch (error) {
       if (generation === current) clearProjectToken();
-      current.fail?.(error);
+      current.fail?.(error, operation);
       throw error;
     }
   }
@@ -354,38 +354,65 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
   // handoff from an opener). Replacement and close join them independently
   // of the cancellable read lane. Each retired generation owns its errors.
   const retirements = new Set();
+  const retirementWaiters = new Set();
+
+  function waitForRetirements(signal) {
+    if (retirements.size === 0 || signal?.aborted) return Promise.resolve([]);
+    const pending = new Set(retirements);
+    const errors = [];
+    return new Promise(resolve => {
+      function finish() {
+        retirementWaiters.delete(settled);
+        signal?.removeEventListener('abort', finish);
+        resolve(errors);
+      }
+      function settled(receipt, failure) {
+        if (!pending.delete(receipt)) return;
+        if (failure) errors.push(failure.error);
+        if (pending.size === 0) finish();
+      }
+      retirementWaiters.add(settled);
+      signal?.addEventListener('abort', finish, {once: true});
+    });
+  }
 
   function open(subject, {authority = null, viewDescriptor = {kind: 'canvas', width: 64, height: 64}, live} = {}) {
     const required = requireProjectSubject(subject);
     if (live !== undefined) validateLive(live);
-    generation?.stop();
+    const previous = generation;
+    previous?.reserveRetirement?.();
     activeSubject = null;
     clearProjectToken();
     closure = null;
     const current = generation = newGeneration();
-    const priorRetirement = Promise.allSettled([...retirements]);
 
-    function openInLane(acquire) {
+    function openInLane(acquire, operation) {
       return enqueue(async () => {
         await closeProjectView();
-        await whileActive(current.signal, () => priorRetirement);
+        await waitForRetirements(current.signal);
         if (acquire) await whileActive(current.signal, acquire);
-        return readAndPresent(current, required, authority, viewDescriptor);
+        return readAndPresent(current, required, authority, viewDescriptor, operation);
       });
     }
-    if (live === undefined) return openInLane();
-    return observeGeneration(current, required, authority, live, openInLane);
+    // Publish the replacement and enqueue its work before retiring the old
+    // lease. An abort listener or lease.stop may synchronously open or close.
+    const result = live === undefined ? openInLane() : observeGeneration(current, required, authority, live, openInLane);
+    previous?.stop();
+    return result;
   }
 
   function observeGeneration(current, subject, authority, live, openInLane) {
     const {signal} = current;
     const abort = current.stop;
-    let opening, lease, retirement, admittedLane;
+    let opening, lease, retirement, settleRetirement, admittedLane;
+    const leaseReceipt = Symbol('Project lease completion');
+    const retirementFailures = [];
+    let operation = Symbol('Project initial presentation');
     let failure, reporting;
 
-    function fail(error, receipt = false) {
+    function fail(error, source) {
       if (signal.aborted) return;
-      failure = {error, receipt};
+      failure = {error, source};
       stop();
       // Report even while the Compositor is draining a previously admitted
       // presentation. The stable done receipt owns the reporting outcome.
@@ -401,7 +428,7 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
         // Monitor the lease immediately, including while any read is held.
         lease.done.then(
           () => fail(new ProjectPresentationError('Project observation ended unexpectedly')),
-          error => fail(error, true),
+          error => fail(error, leaseReceipt),
         );
       });
       return opening;
@@ -409,24 +436,42 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
 
     async function retire() {
       if (!lease && opening) await opening.catch(() => {});
-      if (lease) {
-        try { lease.stop(); } finally { await lease.done; }
+      if (!lease) return;
+      try { lease.stop(); } catch (error) {
+        retirementFailures.push({source: 'lease.stop', error});
       }
+      try { await lease.done; } catch (error) {
+        retirementFailures.push({source: leaseReceipt, error});
+      }
+      const errors = retirementFailures.map(failure => failure.error);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'Project lease stop and receipt failed', {cause: errors[0]});
     }
 
+    function reserveRetirement() {
+      if (retirement) return;
+      admittedLane = lane;
+      retirement = new Promise(resolve => { settleRetirement = resolve; });
+      retirements.add(retirement);
+      function settled(failure) {
+        retirements.delete(retirement);
+        for (const waiter of retirementWaiters) waiter(retirement, failure);
+      }
+      retirement.then(() => settled(), error => settled({error}));
+    }
     function stop() {
       if (signal.aborted) return;
+      // The reservation must be visible to any open/close invoked by abort
+      // or lease.stop. Its one observer serves detachable successor waits.
+      reserveRetirement();
       if (generation === current) clearProjectToken();
       live.signal.removeEventListener('abort', stop);
-      admittedLane = lane;
       abort();
-      retirement = retire();
-      retirements.add(retirement);
-      const retired = () => retirements.delete(retirement);
-      retirement.then(retired, retired);
+      settleRetirement(retire());
     }
+    current.reserveRetirement = reserveRetirement;
     current.stop = stop;
-    const initial = openInLane(acquire);
+    const initial = openInLane(acquire, operation);
     if (live.signal.aborted) stop();
     else live.signal.addEventListener('abort', stop, {once: true});
 
@@ -446,12 +491,19 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
       if (signal.aborted) return;
       const iterator = lease.changes[Symbol.asyncIterator]();
       while (!signal.aborted) {
-        const item = await whileActive(signal, () => iterator.next());
+        let item;
+        try { item = await whileActive(signal, () => iterator.next()); } catch (error) {
+          // A terminal lease also wakes its waiting iterator. The monitored
+          // receipt owns the lease failure, including when a next() was pending.
+          if (failure?.source === leaseReceipt) return;
+          throw error;
+        }
         if (signal.aborted) return;
         if (item.done) throw new ProjectPresentationError('Project observation ended unexpectedly');
         // ProjectDescriptor exposes no backing member identities. Every
         // visible change requires a fresh authorized read of the Project.
-        const result = await enqueue(() => readAndPresent(current, subject, authority));
+        operation = Symbol('Project update presentation');
+        const result = await enqueue(() => readAndPresent(current, subject, authority, undefined, operation));
         if (signal.aborted) return;
         if (live.onUpdate) await whileActive(signal, () => live.onUpdate(result.presentationDescriptor, item.value));
       }
@@ -462,16 +514,18 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
       try {
         await consume();
       } catch (error) {
-        if (!signal.aborted) fail(error);
-        else if (!failure || failure.error !== error) errors.push(error);
+        if (!signal.aborted) fail(error, operation);
+        else if (failure?.source !== operation) errors.push(error);
       }
       stop();
       if (failure) {
         errors.unshift(failure.error);
         try { await reporting; } catch (error) { errors.push(error); }
       }
-      try { await retirement; } catch (error) {
-        if (!failure?.receipt) errors.push(error);
+      try { await retirement; } catch {
+        for (const retired of retirementFailures) {
+          if (retired.source !== failure?.source) errors.push(retired.error);
+        }
       }
       await admittedLane;
       if (errors.length === 1) throw errors[0];
@@ -485,17 +539,23 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
 
   function close() {
     if (closure) return closure;
-    generation?.stop();
+    // Publish one close receipt before synchronous retirement callbacks run.
+    const previous = generation;
+    previous?.reserveRetirement?.();
     generation = null;
     activeSubject = null;
     clearProjectToken();
+    const retirementsDone = waitForRetirements();
     const closing = enqueue(closeProjectView);
-    closure = Promise.allSettled([closing, ...retirements]).then(results => {
-      const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    const result = closure = (async () => {
+      const errors = [];
+      try { await closing; } catch (error) { errors.push(error); }
+      errors.push(...await retirementsDone);
       if (errors.length === 1) throw errors[0];
       if (errors.length) throw new AggregateError(errors, 'Project view and lease closure failed', {cause: errors[0]});
-    });
-    return closure;
+    })();
+    previous?.stop();
+    return result;
   }
 
   return Object.freeze({

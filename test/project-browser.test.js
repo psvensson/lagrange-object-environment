@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {createHook} from 'node:async_hooks';
 import {controlledObservation} from './support/controlled-observation.js';
 
 import {Perspective, Presentation} from '../src/model.js';
@@ -421,6 +422,131 @@ test('a failed live update callback reports once and retires its Project lease',
   assert.deepEqual(reported, [failure]);
   assert.equal(feed.stopped(), true);
   assert.equal(browser.tokenFor(compositor.descriptor(PROJECT_VIEW_ID)), null);
+});
+
+test('a reentrant open from an acquisition abort listener supersedes the outer replacement', async () => {
+  const acknowledgement = deferred(), feed = controlledObservation(() => acknowledgement.promise);
+  const nextFeed = controlledObservation();
+  const ids = [];
+  const {browser, compositor} = projectFixture(({projectId}) => {
+    ids.push(projectId);
+    return read(project(projectId, projectId), projectId);
+  });
+  const last = createProjectSubject({imageId: 'img', projectId: 'last'});
+  let nested;
+  const first = browser.open(subject, {live: liveOptions(feed, {openObservation({signal}) {
+    signal.addEventListener('abort', () => { nested = browser.open(last, {live: liveOptions(nextFeed)}); }, {once: true});
+    return feed.lease;
+  }})});
+  await first.ready;
+  const superseded = browser.open(createProjectSubject({imageId: 'img', projectId: 'superseded'}),
+    {live: liveOptions(controlledObservation())});
+  let supersededError;
+  superseded.ready.catch(error => { supersededError = error; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(supersededError?.name, 'AbortError', 'nested open fenced the superseded startup');
+  assert.deepEqual(ids, ['p'], 'the nested generation joins the first physical retirement');
+  acknowledgement.resolve();
+  const final = await nested.ready;
+  assert.equal(browser.activeSubject().projectId, 'last');
+  assert.equal(compositor.descriptor(PROJECT_VIEW_ID), final.presentationDescriptor);
+  assert.equal(browser.tokenFor(final.presentationDescriptor), 'last');
+  await browser.close();
+  await Promise.all([nested.done, first.done, superseded.done]);
+  assert.equal(nextFeed.stopped(), true);
+  assert.deepEqual(ids, ['p', 'last']);
+});
+
+for (const trigger of ['abort listener', 'lease stop']) {
+  test(`reentrant close from ${trigger} returns the closure that joins the held retirement`, async () => {
+    const held = deferred(), feed = controlledObservation(() => held.promise);
+    const {browser} = projectFixture(() => read(project('p', 'P')));
+    let nested;
+    const handle = browser.open(subject, {live: liveOptions(feed, {openObservation({signal}) {
+      if (trigger === 'abort listener') {
+        signal.addEventListener('abort', () => { nested = browser.close(); }, {once: true});
+        return feed.lease;
+      }
+      return {...feed.lease, stop() {
+        nested = browser.close();
+        feed.lease.stop();
+      }};
+    }})});
+    await handle.ready;
+    if (trigger === 'abort listener') assert.equal(browser.close(), nested);
+    else handle.stop();
+    assert.equal(browser.close(), nested);
+    let joined = false;
+    nested.then(() => { joined = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(joined, false);
+    held.resolve();
+    await Promise.all([nested, handle.done]);
+    assert.equal(joined, true);
+  });
+}
+
+test('the same thrown value from independent lease and admitted presentation is retained twice', async () => {
+  const feed = controlledObservation(), started = deferred(), held = deferred(), reported = deferred();
+  const same = new Error('one object, independent failures');
+  const base = fakeCompositor();
+  const {browser} = projectFixture(() => read(project('p', 'P')), {...base, async presentOn() {
+    started.resolve();
+    await held.promise;
+    throw same;
+  }});
+  const handle = browser.open(subject, {live: liveOptions(feed, {onError: reported.resolve})});
+  await handle.ready;
+  feed.emit({kind: 'object.put'});
+  await started.promise;
+  feed.fail(same);
+  assert.equal(await reported.promise, same);
+  held.resolve();
+  await assert.rejects(handle.done, e => e instanceof AggregateError && e.cause === same
+    && e.errors.length === 2 && e.errors.every(error => error === same));
+});
+
+test('one initial Project read throwing NaN remains the single original failure', async () => {
+  const feed = controlledObservation(), reported = [];
+  const {browser} = projectFixture(() => { throw NaN; });
+  const handle = browser.open(subject, {live: liveOptions(feed, {onError: error => reported.push(error)})});
+  await assert.rejects(handle.ready, Number.isNaN);
+  await assert.rejects(handle.done, Number.isNaN);
+  assert.deepEqual(reported, [NaN]);
+});
+
+test('superseded opens detach their waits from an outstanding lease retirement', async () => {
+  const held = deferred(), feed = controlledObservation(() => held.promise);
+  const {browser} = projectFixture(() => read(project('p', 'P')));
+  const first = browser.open(subject, {live: liveOptions(feed)});
+  await first.ready;
+  const pending = new Set();
+  const hooks = createHook({
+    init(id, type) { if (type === 'PROMISE') pending.add(id); },
+    promiseResolve(id) { pending.delete(id); },
+  });
+  let latest;
+  try {
+    hooks.enable();
+    latest = browser.open(subject);
+    await new Promise(resolve => setImmediate(resolve));
+    const baseline = pending.size;
+    for (let i = 0; i < 32; i++) {
+      const previous = latest;
+      latest = browser.open(subject);
+      assert.equal(await previous, null);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    // Count unsettled promises, including reactions to the unacknowledged
+    // lease. An allSettled per superseded request retains at least one per open.
+    assert.ok(pending.size <= baseline + 2, `pending promises grew from ${baseline} to ${pending.size}`);
+  } finally {
+    hooks.disable();
+    held.resolve();
+    await latest;
+    await browser.close();
+    await first.done;
+  }
 });
 
 test('unexpected iterator exhaustion retires the live view and invalidates its token', async () => {
