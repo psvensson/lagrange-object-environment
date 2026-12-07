@@ -6,6 +6,9 @@ import {
   createSessionThemeLifecycle, SessionThemeCancelledError, RendererResourceLostError,
 } from '../src/index.js';
 
+import {controlledObservation} from './support/controlled-observation.js';
+import {createSharedObservationFeed} from '../src/image-observation.js';
+
 const IMAGE = 'session-theme-lifecycle';
 const ref = objectId => ({kind: 'ref', imageId: IMAGE, objectId});
 const text = value => ({kind: 'text', value});
@@ -39,7 +42,7 @@ async function bounded(promise) {
   }
 }
 
-function fixture({directDestroy = false} = {}) {
+function fixture({directDestroy = false, wrapResolver = resolver => resolver} = {}) {
   const records = new Map(STOCK.map(token => [`token/${token.path}`, {
     slots: {format: text('environment-design-token/v1'), path: text(token.path), type: text(token.type),
       value: typeof token.value === 'number' ? {kind: 'integer', value: String(token.value)} : text(token.value)},
@@ -82,41 +85,37 @@ function fixture({directDestroy = false} = {}) {
       await hooks.read?.(request);
       return record;
     },
-    async observePull(request) {
-      anchors.push(request);
-      await hooks.anchor?.(request);
-      return {events: [], cursor: 'opaque:anchor'};
-    },
-    observe(imageId, options) {
-      observations.push({imageId, options});
-      options.signal.addEventListener('abort', () => { order.push('stop'); }, {once: true});
-      return {[Symbol.asyncIterator]() {
-        return {
-          next() {
-            if (queue.length) return Promise.resolve({value: queue.shift(), done: false});
-            return new Promise(resolve => { waiter = resolve; });
-          },
-          return() {
-            order.push('retire');
-            waiter?.({done: true});
-            waiter = null;
-            hooks.retire?.();
-            return Promise.resolve({done: true});
-          },
-        };
-      }};
-    },
   });
-  const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, themeResolver: resolver,
+  async function openObservation(request) {
+    assert.deepEqual(Object.keys(request).sort(), ['imageId', 'signal']);
+    const options = {...request, authority, blockId: 'observe-binding'};
+    const feed = createSharedObservationFeed({intervalMs: 0, async poll(afterCursor) {
+      if (!afterCursor) {
+        anchors.push(options);
+        await hooks.anchor?.(options);
+        return {events: [], cursor: 'opaque:anchor'};
+      }
+      const event = queue.shift() ?? await new Promise(resolve => { waiter = resolve; });
+      return {events: [event], cursor: 'opaque:high-water'};
+    }});
+    const lease = await feed.open({signal: request.signal});
+    observations.push({options});
+    request.signal.addEventListener('abort', () => order.push('stop'), {once: true});
+    return Object.freeze({...lease, done: lease.done.then(() => {
+      order.push('retire');
+      return hooks.retire?.();
+    })});
+  }
+  const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, themeResolver: wrapResolver(resolver),
     onThemeError(error) { reports.push(error); return hooks.report?.(error); }});
   return {records, hooks, styles, reports, reads, anchors, observations, order,
     authority, session, fake, rendererAdapter, resolver, lifecycle,
     destroyCount: () => destroyCount,
     options: {selection: {kind: 'catalog-default', imageId: IMAGE}, authority,
-      blockId: 'read-binding', observationBlockId: 'observe-binding'},
+      blockId: 'read-binding', openObservation},
     emit(objectId) {
       const event = {kind: 'object.put', objectId, cursor: 'opaque:event'};
-      if (waiter) { const notify = waiter; waiter = null; notify({value: event, done: false}); }
+      if (waiter) { const next = waiter; waiter = null; next(event); }
       else queue.push(event);
     },
   };
@@ -424,4 +423,147 @@ test('T6 worker retirement failure still attempts compositor destruction', async
   await assert.rejects(bounded(f.lifecycle.close()), error => error === original);
   await assert.rejects(f.lifecycle.done, error => error === original);
   assert.equal(f.destroyCount(), 1);
+});
+
+test('B1 lease failure at initial style handoff reaches Session start, reporter and done intact', async () => {
+  const f = fixture();
+  const observation = controlledObservation();
+  const failure = new Error('feed failed after accepting the initial style');
+  const lease = Object.freeze({...observation.lease, changes: {
+    [Symbol.asyncIterator]() {
+      observation.fail(failure);
+      return observation.lease.changes;
+    },
+  }});
+  await assert.rejects(f.lifecycle.start({...f.options, openObservation: () => lease}), error => error === failure);
+  await assert.rejects(f.lifecycle.done, error => error === failure);
+  assert.deepEqual(f.styles, [STOCK, null]);
+  assert.deepEqual(f.reports, [failure]);
+  assert.ok(observation.stopped());
+  await assert.rejects(f.lifecycle.close(), error => error === failure);
+});
+
+for (const reporterCloses of [false, true]) {
+  test(`B1 failed initial style joins failed retirement even when reporter closes: ${reporterCloses}`, async () => {
+    const f = fixture();
+    const original = new Error('initial style failed');
+    const cleanup = new Error('lease retirement failed');
+    const held = deferred();
+    let closing;
+    f.hooks.style = tokens => { if (tokens !== null) throw original; };
+    f.hooks.retire = () => held.promise;
+    if (reporterCloses) f.hooks.report = () => { closing = f.lifecycle.close(); };
+    const startup = f.lifecycle.start(f.options);
+    let settled = false;
+    startup.then(() => { settled = true; }, () => { settled = true; });
+    await until(() => f.order.includes('retire'), 'held lease retirement');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'startup must not publish a partial failure');
+    assert.deepEqual(f.reports, [original]);
+    assert.deepEqual(f.styles, [STOCK, null]);
+    assert.equal(f.destroyCount(), 0);
+    held.reject(cleanup);
+    let terminal;
+    await assert.rejects(bounded(startup), error => {
+      terminal = error;
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, original);
+      assert.deepEqual(error.errors, [original, cleanup]);
+      return true;
+    });
+    await assert.rejects(f.lifecycle.done, error => error === terminal);
+    await assert.rejects(closing ?? f.lifecycle.close(), error => error === terminal);
+    assert.equal(f.destroyCount(), 1);
+    assert.equal(f.reports.length, 1);
+  });
+}
+
+test('B1 clean close cancels startup promptly but still joins held lease retirement', async () => {
+  const f = fixture();
+  const read = deferred();
+  const retirement = deferred();
+  f.hooks.read = () => read.promise;
+  f.hooks.retire = () => retirement.promise;
+  const startup = f.lifecycle.start(f.options);
+  await until(() => f.reads.length === 1, 'held initial read');
+  const closing = f.lifecycle.close();
+  await until(() => f.order.includes('retire'), 'held lease retirement');
+  await assert.rejects(bounded(startup), SessionThemeCancelledError);
+  assert.equal(f.destroyCount(), 0);
+  assert.deepEqual(f.reports, []);
+  retirement.resolve();
+  await bounded(closing);
+  await f.lifecycle.done;
+  assert.equal(f.destroyCount(), 1);
+  read.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.styles, []);
+});
+
+for (const hostFails of [false, true]) {
+  test(`B1 initial read and lease retirement retain separate causes when host fails: ${hostFails}`, async () => {
+    const f = fixture({wrapResolver: resolver => ({...resolver, followCatalogDefault(options) {
+      const follow = resolver.followCatalogDefault(options);
+      follow.catch(error => {
+        // An observer of the public AggregateError cannot replace the original
+        // read or retirement failure recorded by this attempt.
+        error.errors = [];
+        error.cause = 'changed by observer';
+      });
+      return follow;
+    }})});
+    const read = new AggregateError([new Error('inner')], 'Theme startup and lease retirement failed');
+    const cleanup = new Error('retire');
+    const withdrawal = new Error('withdraw');
+    const report = new Error('report');
+    const held = deferred();
+    let closing;
+    f.hooks.read = () => { throw read; };
+    f.hooks.retire = () => held.promise;
+    if (hostFails) {
+      f.hooks.style = () => { throw withdrawal; };
+      f.hooks.report = () => { closing = f.lifecycle.close(); throw report; };
+    }
+
+    const startup = f.lifecycle.start(f.options);
+    let settled = false;
+    startup.catch(() => { settled = true; });
+    await until(() => f.order.includes('retire'), 'read failure awaiting retirement');
+    assert.equal(settled, false);
+    held.reject(cleanup);
+    let terminal;
+    await assert.rejects(bounded(startup), error => {
+      terminal = error;
+      assert.equal(error.cause, read);
+      assert.deepEqual(error.errors, hostFails ? [read, withdrawal, report, cleanup] : [read, cleanup]);
+      return true;
+    });
+    assert.equal(f.reports.length, 1);
+    if (hostFails) {
+      assert.equal(f.reports[0].cause, read);
+      assert.deepEqual(f.reports[0].errors, [read, withdrawal]);
+    } else assert.equal(f.reports[0], read);
+    await assert.rejects(f.lifecycle.done, error => error === terminal);
+    await assert.rejects(closing ?? f.lifecycle.close(), error => error === terminal);
+  });
+}
+
+test('B1 a bootstrap error from another follow sharing the same signal stays intact', async () => {
+  let otherFailure;
+  const f = fixture({wrapResolver: resolver => ({...resolver, followCatalogDefault(options) {
+    return resolver.followCatalogDefault({...options, async openObservation() {
+      try { await resolver.followCatalogDefault(options); }
+      catch (error) { otherFailure = error; throw error; }
+      assert.fail('nested follow unexpectedly opened');
+    }});
+  }})});
+  const read = new Error('nested read');
+  const cleanup = new Error('nested retirement');
+  f.hooks.read = () => { throw read; };
+  f.hooks.retire = () => { throw cleanup; };
+  await assert.rejects(f.lifecycle.start(f.options), error => error === otherFailure);
+  assert.deepEqual(otherFailure.errors, [read, cleanup]);
+  assert.equal(f.reports[0], otherFailure);
+  await assert.rejects(f.lifecycle.done, error => error === otherFailure);
+  await assert.rejects(f.lifecycle.close(), error => error === otherFailure);
 });

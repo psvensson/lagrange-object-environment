@@ -179,9 +179,12 @@ function changeBytes(change) {
  * The optional owner signal means cancellation; protocol owners translate
  * their terminal failure reasons through close(error), not error-name guesses.
  */
-function createSharedObservationFeed({poll, signal} = {}) {
+function createSharedObservationFeed({poll, signal, intervalMs = EMPTY_PULL_INTERVAL_MS} = {}) {
   if (typeof poll !== 'function') throw new TypeError('Shared observation requires a poll function');
   assertSignal(signal);
+  if (!Number.isFinite(intervalMs) || intervalMs < 0) {
+    throw new TypeError('Observation intervalMs must be a finite nonnegative number');
+  }
   const subscriptions = new Set();
   let generation = null, closed = false, closeError;
 
@@ -241,14 +244,18 @@ function createSharedObservationFeed({poll, signal} = {}) {
     try {
       const batches = observationBatches({
         poll: (cursor) => poll(cursor, {signal: current.controller.signal}),
-        afterCursor: '', signal: current.controller.signal, intervalMs: EMPTY_PULL_INTERVAL_MS,
+        afterCursor: '', signal: current.controller.signal, intervalMs,
       });
       for await (const batch of batches) {
         if (closed || generation !== current) return;
+        if (!batch.cursor) {
+          throw new TypeError('Observation requires a nonempty high-water cursor');
+        }
         // No await occurs during fanout/high-water publication. Later openings
         // either join this complete batch or capture its completed high-water.
         const changes = batch.events.map((event) => {
           const change = normalizeChange(event);
+          if (!change.cursor) throw new TypeError('Observation event requires a nonempty cursor');
           return {change, bytes: changeBytes(change)};
         });
         current.cursor = batch.cursor;
