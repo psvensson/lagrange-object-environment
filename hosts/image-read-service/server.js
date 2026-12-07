@@ -245,8 +245,12 @@ async function createImageReadService({
             break;
           case 'object': {
             const record = await objectReader.read({objectId: input.objectId, authority});
-            result = protocol === IMAGE_EDIT_PROTOCOL
-              ? {record, editableSlot: input.objectId === editObjectId ? editableSlot : null} : record;
+            result = record;
+            if (protocol === IMAGE_EDIT_PROTOCOL) {
+              const applicable = input.objectId === editObjectId
+                && Object.hasOwn(record.slots, editableSlot) && record.slots[editableSlot]?.kind === 'text';
+              result = {record, editableSlot: applicable ? editableSlot : null};
+            }
             break;
           }
           case 'edit-text-slot':

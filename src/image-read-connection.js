@@ -121,7 +121,7 @@ function editObjectResult(result) {
       || !record.slots || typeof record.slots !== 'object' || Array.isArray(record.slots)
       || !Array.isArray(record.indexed) || typeof record.versionToken !== 'string' || !record.versionToken
       || (editableSlot !== null && (typeof editableSlot !== 'string' || !editableSlot
-        || !Object.hasOwn(record.slots, editableSlot)))) throw imageReadFailure('INVALID_RESPONSE');
+        || !Object.hasOwn(record.slots, editableSlot) || record.slots[editableSlot]?.kind !== 'text'))) throw imageReadFailure('INVALID_RESPONSE');
   return Object.freeze({record, editableSlot});
 }
 

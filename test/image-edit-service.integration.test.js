@@ -20,7 +20,7 @@ async function serving(t, overrides = () => ({})) {
   t.after(async () => { try { await service?.close(); } finally { await f.runtime.close(); } });
   const {images, authority} = f.runtime;
   await images.putObject(IMAGE, {id: twin.objectId, shape: api.objectRef(IMAGE, 'shape'),
-    slots: {title: api.textValue('twin')}, indexed: []});
+    slots: {title: api.textValue('twin'), ref: api.objectRef(IMAGE, target.objectId)}, indexed: []});
   await api.installCallableInterfaceV2({images, imageId: IMAGE, interfaceId: 'change', functionName: 'edit-text',
     parameters: ['string', 'string', 'patch'], result: 'string',
     types: {patch: {kind: 'record', fields: [{name: 'new-caption', type: 'string'}]}}});
@@ -87,6 +87,25 @@ test('one v3 edit uses real Images CAS and authority; distinct reader observes i
   assert.equal(invoked[1].versionToken, shown.record.versionToken);
   assert.deepEqual(await bob.readObject(target), current);
   assert.deepEqual(await f.history(), committed);
+});
+
+test('the configured object stays readable when its mapped field is absent or points to another object', enabled, async (t) => {
+  const f = await serving(t);
+  const c = f.connect('alice');
+  await c.openSession();
+  const images = f.runtime.images;
+  await images.putShape(IMAGE, {id: 'without-title', slots: []});
+  await images.putObject(IMAGE, {id: target.objectId, shape: api.objectRef(IMAGE, 'without-title'), slots: {}});
+  const absent = await c.readObject(target);
+  assert.equal(absent.editableSlot, null);
+  assert.equal(Object.hasOwn(absent.record.slots, 'title'), false);
+  const ref = api.objectRef(IMAGE, twin.objectId);
+  await images.putObject(IMAGE, {id: target.objectId, shape: api.objectRef(IMAGE, 'shape'),
+    slots: {title: ref, ref}, indexed: []});
+  const reference = await c.readObject(target);
+  assert.equal(reference.editableSlot, null);
+  assert.deepEqual(reference.record.slots.title, ref);
+  assert.equal(c.signal.aborted, false);
 });
 
 test('closed requests, small authority surface, readable same-slot twin and principal change prevent edits', enabled, async (t) => {
