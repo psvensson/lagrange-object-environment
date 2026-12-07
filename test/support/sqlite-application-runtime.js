@@ -21,14 +21,25 @@ function createSqliteApplicationRuntime(filename = ':memory:') {
   let database = null;
   let applicationDatabase = null;
 
+  let tail = Promise.resolve();
+  let accepting = false;
+  function exclusive(operation) {
+    if (!accepting) return Promise.reject(new TypeError('runtime is not started'));
+    const result = tail.then(operation);
+    tail = result.then(() => {}, () => {});
+    return result;
+  }
+
   return {
     async start() {
+      if (database) throw new TypeError('runtime already started');
       database = new DatabaseSync(filename);
+      accepting = true;
       applicationDatabase = Object.freeze({
         async query(sql, params = []) {
-          return execute(database, sql, params);
+          return exclusive(() => execute(database, sql, params));
         },
-        async transaction(work) {
+        transaction(work) { return exclusive(async () => {
           database.exec('BEGIN');
           let active = true;
           const transaction = Object.freeze({
@@ -47,7 +58,7 @@ function createSqliteApplicationRuntime(filename = ':memory:') {
           } finally {
             active = false;
           }
-        },
+        }); },
       });
     },
     openApplicationDatabase() {
@@ -55,6 +66,8 @@ function createSqliteApplicationRuntime(filename = ':memory:') {
       return applicationDatabase;
     },
     async stop() {
+      accepting = false;
+      await tail;
       database?.close();
       database = null;
       applicationDatabase = null;

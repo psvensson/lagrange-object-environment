@@ -31,23 +31,16 @@ async function credential(path) {
   } finally { await file.close(); }
 }
 
-export async function createDevelopmentDeployment(config, {stage = () => {}, lagrangeRuntime = null, cleanupFailure = () => {}} = {}) {
-  const expected = await credential(config.credentialFile);
+export async function createDevelopmentDeployment(config, {stage = () => {}, lagrangeRuntime = null, cleanupFailure = () => {}, installLiveAcceptance} = {}) {
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
-  const api = await import(config.imagesRuntime);
-  const imagesRoot = new URL('../', config.imagesRuntime);
-  const manifest = JSON.parse(await readFile(new URL('package.json', imagesRoot), 'utf8'));
-  assert.equal(typeof manifest.exports?.['./graph'], 'string', 'Public Images graph entry is required');
-  const graph = await import(new URL(manifest.exports['./graph'], imagesRoot).href);
   const ports = [config.restPort, config.adminPort, config.transportPort];
   assert(ports.every((port) => Number.isSafeInteger(port) && port > 0 && port <= 65535));
   assert.equal(new Set(ports).size, 3);
-  stage('runtime-start');
   // A local demo worker may transfer its already-started seed into the public
   // Images backend. That backend owns closure; the worker retains a raw-handle
   // safety net for failures before a deployment can be returned.
-  const runtime = await api.createRuntime({backend: lagrangeRuntime
+  const start = api => api.createRuntime({backend: lagrangeRuntime
     ? {instance: new api.LagrangeBackend({runtime: lagrangeRuntime})}
     : {
     mode: 'lagrange', lagrangeSpecifier: selection.specifier,
@@ -59,6 +52,23 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       storage: {dataDir: config.dataDir}, worker: {maxThreads: 2, minThreads: 2},
     },
   }});
+  return openDevelopmentImage(config, {start, stage, cleanupFailure, installLiveAcceptance,
+    provenance: {lagrangeVersion: selection.version, lagrangeRevision: selection.revision,
+      expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection}});
+}
+
+// The hosted SQLite proof supplies its actual application runtime and provenance
+// here. The production selection and the isolated graph installation stay shared.
+export async function openDevelopmentImage(config, {start, stage = () => {}, cleanupFailure = () => {},
+  installLiveAcceptance, provenance}) {
+  const expected = await credential(config.credentialFile);
+  const api = await import(config.imagesRuntime);
+  const imagesRoot = new URL('../', config.imagesRuntime);
+  const manifest = JSON.parse(await readFile(new URL('package.json', imagesRoot), 'utf8'));
+  assert.equal(typeof manifest.exports?.['./graph'], 'string', 'Public Images graph entry is required');
+  const graph = await import(new URL(manifest.exports['./graph'], imagesRoot).href);
+  stage('runtime-start');
+  const runtime = await start(api);
   try {
     assert.equal(runtime.backend.kind, 'lagrange');
     assert.equal(runtime.backend.durable, true);
@@ -105,11 +115,18 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       functionName: 'observe', parameters: ['string'], result: 'obs-result', types: OBSERVATION_TYPE_DECLARATIONS});
     await api.installImageObservationBinding({images: runtime.images, imageId: IMAGE,
       callableInterface: api.objectRef(IMAGE, 'observe-interface'), bindingId: 'observe-binding', blockId: OBSERVATION_BLOCK});
-    const authority = runtime.authority.issue({principal: 'development-operator',
-      grants: [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds].map((id) => ({
-        operation: 'object/read', resource: api.objectResource(IMAGE, id),
-      }))});
+    const readableIds = [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds];
+    const issueReader = ids => runtime.authority.issue({principal: 'development-operator',
+      grants: ids.map(id => ({operation: 'object/read', resource: api.objectResource(IMAGE, id)}))});
+    let authority = issueReader(readableIds);
     const adapter = createImageClientAdapter({...api, ...runtime});
+    const live = await installLiveAcceptance?.({api, runtime, adapter, nonce: config.nonce,
+      restrictReader(excludedId) {
+        if (excludedId !== null) assert(readableIds.includes(excludedId));
+        const replacement = issueReader(readableIds.filter(id => id !== excludedId));
+        runtime.authority.revoke(authority);
+        authority = replacement;
+      }});
     const snapshot = async () => ({
       descriptor: await api.readProjectDescriptor({images: runtime.images, imageId: IMAGE, projectId: PROJECT}),
       project: await runtime.images.getObject(IMAGE, api.projectObjectId(PROJECT)),
@@ -119,7 +136,7 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       history: await runtime.images.history(IMAGE, {afterRevision: 0}),
     });
     return {
-      service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
+      service: {adapter: live?.viewerAdapter ?? adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
         authenticateRequest(request) {
           const supplied = Buffer.from(request.headers.authorization ?? '');
           return supplied.length === expected.length && timingSafeEqual(supplied, expected)
@@ -129,8 +146,8 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
         principalForAuthority: (context) => runtime.authority.principalOf(context),
       },
       provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable,
-        lagrangeVersion: selection.version, lagrangeRevision: selection.revision,
-        expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection},
+        ...provenance},
+      ...(live ? {liveAcceptance: live.control} : {}),
       snapshot,
       // Trusted in-process test seam only; never exposed over HTTP.
       revoke: () => runtime.authority.revoke(authority),
