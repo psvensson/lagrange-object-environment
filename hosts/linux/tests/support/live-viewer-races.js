@@ -34,7 +34,8 @@ export async function runLiveRace(mode) {
         currentProject = {handle, descriptor};
         if (changing && descriptor !== oldDescriptor) replacement.release();
       }
-      if (hold === 'attach' || (hold === 'present' && descriptor.kind === 'inspector')) {
+      if (hold === 'attach' || (hold === 'present' && descriptor.kind === 'inspector') ||
+          (hold === 'project' && descriptor.parameters?.project)) {
         started.release();
         await release.wait;
         if (mode.endsWith('error')) throw independent;
@@ -78,7 +79,7 @@ export async function runLiveRace(mode) {
     await viewer.close();
     return [missed.result.kind, retried.result.navigation.current?.objectId];
   }
-  if (mode.startsWith('present')) await viewer.refresh();
+  if (mode.startsWith('present') || mode.startsWith('project')) await viewer.refresh();
   hold = mode.split('-')[0];
   const operation = viewer.refresh();
   await started.wait;

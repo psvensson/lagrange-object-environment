@@ -280,7 +280,9 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
         if (ending() || terminal) return current;
         await waitReady(watch('project', live => panes.browser.open(subject,
           {viewDescriptor:{kind:'canvas',width:320,height:600}, live}), projectFollowCanRecover));
-      } else await foreground(() => panes.browser.refresh());
+      // ProjectBrowser retains the result of its explicit refresh in this
+      // generation's actual done receipt, even when close interrupts presentOn.
+      } else await panes.browser.refresh();
       if (ending() || terminal) return current;
       if (!selection || selection.failed) {
         await stop(selection);
