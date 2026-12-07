@@ -1501,6 +1501,43 @@ function createRemoteImageClientAdapter({connection} = {}) {
       return connection.readObject({imageId, objectId});
     },
   };
+  let editPort = {};
+  if (connection.textSlotEditing === true) {
+    if (connection.authenticatedSession !== true || typeof connection.editTextSlot !== 'function') {
+      throw new TypeError('Remote editing requires an authenticated text-slot connection');
+    }
+    const accepts = (subject, field) => subject?.kind === 'ref'
+      && subject.imageId === connection.imageId && typeof subject.objectId === 'string' && subject.objectId.length > 0
+      && typeof field?.slot === 'string' && field.slot.length > 0;
+    const mutation = Object.freeze({accepts, async mutate({subject, field, text, versionToken, authority}) {
+      remoteContext(authority);
+      if (!accepts(subject, field) || typeof versionToken !== 'string' || !versionToken) {
+        throw new TypeError('Remote edit requires the displayed subject, field and token');
+      }
+      const ack = await connection.editTextSlot({imageId: subject.imageId, objectId: subject.objectId,
+        slot: field.slot, text, versionToken});
+      if (ack !== null) throw new TypeError('Invalid text edit acknowledgement');
+      return Object.freeze({objectId: subject.objectId});
+    }});
+    const dispatcher = createCommandDispatcher({image: ({command, subject, authority, context}) =>
+      command.invoke(subject, {...context, authority})});
+    async function read({imageId, objectId, authority = null, blockId} = {}) {
+      remoteContext(authority, blockId);
+      return connection.readObject({imageId, objectId});
+    }
+    editPort = {
+      textSlotMutation: mutation,
+      async dispatch(command, subject, {authority = null, context = {}} = {}) {
+        remoteContext(authority);
+        return dispatcher.dispatch({command, subject, authority, context});
+      },
+      async readObject(options) { return (await read(options)).record; },
+      async readObjectForNavigation(options) {
+        const {record, editableSlot} = await read(options);
+        return {record, writableSlots: Object.freeze(editableSlot === null ? [] : [editableSlot])};
+      },
+    };
+  }
   if (connection.authenticatedSession !== true) return Object.freeze(reads);
   if (typeof connection.imageId !== 'string' || connection.imageId.length === 0
       || typeof connection.openSession !== 'function' || typeof connection.observePull !== 'function'
@@ -1525,7 +1562,7 @@ function createRemoteImageClientAdapter({connection} = {}) {
     };
     connection.signal.addEventListener('abort', onClose, {once: true});
     if (connection.signal.aborted) onClose();
-    return Object.freeze({...reads, bindingMode: 'server-bound',
+    return Object.freeze({...reads, ...editPort, bindingMode: 'server-bound',
       readProject({imageId, projectId, authority = null, blockId} = {}) {
         remoteContext(authority, blockId);
         return connection.readProject({imageId, projectId});
