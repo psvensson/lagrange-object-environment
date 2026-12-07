@@ -9,8 +9,9 @@ import {
   createFakeRendererAdapter, createSessionThemeLifecycle, createPresentationRegistry,
   createProjectBrowser, createProjectSubject, createProjectPresentationProvider, createObjectInspectorProvider,
   createUnavailableRefProvider, createUnauthorizedRefProvider, createObjectNavigator, createCommandRegistry,
-  createEnvironmentShell, createSelectionModel,
 } from '../src/index.js';
+import {createEnvironmentShell} from '../src/environment-shell.js';
+import {createSelectionModel} from '../src/selection-model.js';
 import {createImageClientAdapter, createImageProvisioningPort, createRemoteImageClientAdapter} from '../src/image-client-adapter.js';
 
 const runtimeUrl = process.env.LAGRANGE_IMAGES_URL
