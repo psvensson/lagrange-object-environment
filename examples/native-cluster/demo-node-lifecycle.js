@@ -21,7 +21,7 @@ function cleanupRuntimePort(runtime, record) {
 
 export function createDemoNodeLifecycle({configuration, role, createRuntime,
   createDeployment, createService, evidenceDirectory}) {
-  let runtime, deployment, service, operation, shutdown;
+  let runtime, deployment, service, operation, shutdown, installController;
   const evidence = evidenceDirectory ? createDemoSnapshotWriter(evidenceDirectory) : null;
   let state = 'created', stopping = false;
   const failures = [];
@@ -69,7 +69,11 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
       state = 'installing';
       // Retain the raw handle even if a provider rejects before returning.
       // The pinned Images backend starts/stops this handle idempotently.
-      deployment = await createDeployment(cleanupRuntimePort(runtime, recordCleanupFailure), recordCleanupFailure);
+      installController = new AbortController();
+      try {
+        deployment = await createDeployment(cleanupRuntimePort(runtime, recordCleanupFailure), recordCleanupFailure,
+          installController.signal);
+      } finally { installController = null; }
       if (stopping) throw new Error('Demo node stopping');
       service = await createService(deployment.service);
       if (stopping) throw new Error('Demo node stopping');
@@ -122,6 +126,8 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
         state = 'stopped';
         if (failures.length) throw new AggregateError(failures, 'Demo node cleanup incomplete');
       })();
+      // Publish the shutdown receipt before signalling a possibly reentrant listener.
+      installController?.abort(new Error('Demo node stopping'));
       return shutdown;
     },
   };

@@ -26,8 +26,8 @@ serveDemoWorker({writeDiagnostic: writeDemoDiagnostic, async initialize() {
   });
   return createDemoNodeLifecycle({configuration: config.node.configuration,
     role: config.node.role, createRuntime: createEmbeddedLagrange, evidenceDirectory: config.evidenceDirectory,
-    createDeployment: (runtime, cleanupFailure) => createDevelopmentDeployment(
-      {...config.deployment, selection}, {lagrangeRuntime: runtime, cleanupFailure,
+    createDeployment: (runtime, cleanupFailure, signal) => createDevelopmentDeployment(
+      {...config.deployment, selection}, {lagrangeRuntime: runtime, cleanupFailure, signal,
         ...(config.deployment.application === 'yaxo' ? {stage: recordProgress} : {})}),
     createService: createImageReadService});
 }});

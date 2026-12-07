@@ -81,6 +81,32 @@ test('shutdown during deployment acquisition closes late result without opening 
   assert.equal(f.events.includes('create-service'), false);
 });
 
+test('stop signals a running installation and joins its actual retirement before closing the runtime', async () => {
+  const entered = deferred(), release = deferred(), retired = [];
+  let signal;
+  const f = fixture({async createDeployment(_port, _recordFailure, lifetime) {
+    signal = lifetime;
+    entered.resolve();
+    await new Promise(resolve => lifetime.addEventListener('abort', resolve, {once: true}));
+    await release.promise;
+    retired.push('retired');
+    lifetime.throwIfAborted();
+  }});
+  await f.lifecycle.run('start');
+  const install = f.lifecycle.run('install');
+  const failure = assert.rejects(install, /Demo node stopping/);
+  await entered.promise;
+  const closed = f.lifecycle.stop();
+  assert.equal(signal.aborted, true);
+  assert.equal(f.lifecycle.stop(), closed);
+  assert.deepEqual(retired, []);
+  assert.equal(f.events.includes('runtime-close'), false);
+  release.resolve();
+  await Promise.all([closed, failure]);
+  assert.deepEqual(retired, ['retired']);
+  assert.equal(f.events.at(-1), 'runtime-close');
+});
+
 test('rejected installation is never retried; retained raw runtime is still stopped', async () => {
   const failure = new Error('first schema refusal'); let attempts = 0;
   const f = fixture({async createDeployment() { attempts++; throw failure; }});

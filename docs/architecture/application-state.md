@@ -110,3 +110,5 @@ Selecting the YAXO application provisions the canonical import in the seed's ima
 The YAXO source job preserves bounded before-and-after snapshots of the parsed objects and the image history frontier. Its one authorized text write must advance the frontier once. A stale token and a read-only principal must each leave the winning value intact. The original source browsing job retains its complete-image equality check.
 
 For fresh source installations, the evidence manifest records each reached installation phase and its monotonic start offset in milliseconds from the seed’s runtime setup. A final phase named `deployment ready` indicates that the seed finished installing the application and its service bindings. A partial list identifies where to investigate an interrupted installation.
+
+During a fresh install, worker shutdown signals cancellation to the installer and waits for the admitted operation to retire. The installer checks the signal between stages and passes it to the public Images activation executor for the tokenizer, parser and verification sends. An outstanding database call or an uninterruptible VM cleanup can still take time to settle.

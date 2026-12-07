@@ -60,7 +60,10 @@ async function collectionBridgeIds({images, api, objects}) {
   return ids;
 }
 
-export async function createDevelopmentDeployment(config, {stage = () => {}, lagrangeRuntime = null, cleanupFailure = () => {}} = {}) {
+export async function createDevelopmentDeployment(config, {stage: report = () => {}, lagrangeRuntime = null,
+  cleanupFailure = () => {}, signal} = {}) {
+  const stage = name => { signal?.throwIfAborted(); report(name); };
+  signal?.throwIfAborted();
   const expected = await credential(config.credentialFile);
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
@@ -126,10 +129,12 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       target: api.objectRef(environment.catalogRef.imageId, environment.catalogRef.objectId)});
     let application = null;
     if (installApplication) {
-      application = await installApplication({api, imageId: IMAGE, editing: true,
+      application = await installApplication({api, imageId: IMAGE, editing: true, signal,
         stage(name, run) { stage(name); return run(); }});
+      signal?.throwIfAborted();
       await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
         key: 'application/root', role: 'application-root', target: application.objects.document});
+      signal?.throwIfAborted();
       await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
         key: 'application/text', role: 'application-text', target: application.objects.text});
     }

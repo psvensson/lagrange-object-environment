@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createSqliteApplicationRuntime} from './support/sqlite-application-runtime.js';
-import {api, loadError, verifySource, manifestBytes, prepare, openEnvironment, stage} from './support/yaxo-environment.js';
+import {api, IMAGE, loadError, verifySource, manifestBytes, prepare, openEnvironment, stage} from './support/yaxo-environment.js';
 
 test('E4 consumes pinned real source input, and a changed export is refused', () => {
   verifySource();
@@ -38,6 +38,44 @@ test('YAXO rejects external providers before creating the application image', as
     await assert.rejects(prepare(runtime), /YAXO requires an image without/);
     assert.equal(creations, 0);
   }
+});
+
+test('a stopped YAXO installation admits no new stage or image write', async () => {
+  const {admitYaxoApplication} = await import('../examples/native-cluster/yaxo-application.js');
+  const runtime = {toolchainProviders: {list: () => []}, foreignRuntimeProviders: {list: () => []}};
+  const install = admitYaxoApplication({runtime});
+  const reason = new Error('stopped before installing');
+  let calls = 0;
+  await assert.rejects(install({imageId: IMAGE, signal: AbortSignal.abort(reason),
+    stage() { calls++; }, api: {}}), error => error === reason);
+  assert.equal(calls, 0);
+});
+
+for (const boundary of ['dispatch', 'execution']) test('real tokenizer cancellation at ' + boundary, {
+  skip: Boolean(loadError), timeout: 120_000,
+}, async () => {
+  const {admitYaxoApplication} = await import('../examples/native-cluster/yaxo-application.js');
+  const real = await api.createRuntime({backend: {instance: new api.LagrangeBackend({runtime: createSqliteApplicationRuntime()})}});
+  try {
+    await real.images.createImage({id: IMAGE});
+    const controller = new AbortController();
+    const reason = new Error('stopped after dispatch');
+    let sends = 0, executions = 0;
+    const runtime = {...real, invocations: {async sendMessage(...args) {
+      const activation = await real.invocations.sendMessage(...args);
+      sends++;
+      if (boundary === 'dispatch') controller.abort(reason);
+      return activation;
+    }}, executor: {execute(activation, options) {
+      executions++;
+      assert.equal(options.signal, controller.signal);
+      controller.abort(reason);
+      return real.executor.execute(activation, options);
+    }}};
+    await assert.rejects(admitYaxoApplication({runtime})({api, imageId: IMAGE, editing: true, signal: controller.signal}),
+      error => boundary === 'dispatch' ? error === reason : error.name === 'ActivationCancelledError');
+    assert.deepEqual([sends, executions], [1, boundary === 'dispatch' ? 0 : 1]);
+  } finally { await real.close(); }
 });
 
 test('E4 real application lane is required in CI', () => {
