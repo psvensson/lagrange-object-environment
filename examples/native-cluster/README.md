@@ -1,8 +1,11 @@
 # Isolated native viewer deployment
 
-**Current status:** the source-development local research journey passed at
+The local launcher uses Lagrange main `ea27d584` (2026-12-07, manifest
+`0.4.3`) with Images `dc4266c`. The table below gives the full checkout IDs.
+
+The first accepted source-development local research journey passed at
 [OE PR #116](https://github.com/psvensson/lagrange-object-environment/pull/116)
-head `64c8d17` in 142.772 seconds. It selects
+head `64c8d17` in 142.772 seconds. That run used
 [the measured Lagrange performance candidate](https://github.com/psvensson/lagrange/commit/22b502ad77784f4c7b1ca9d082c6c86cbc9ac778)
 `22b502ad`, selected on 2026-11-29, with three modeled host identities on one
 physical machine and Images `dc4266c`. The
@@ -52,17 +55,14 @@ The launcher admits one explicit identity pair, defined by
 
 | Choice | Lagrange identity | Images checkout |
 | --- | --- | --- |
-| `--lagrange-checkout PATH --host-id NAME` | Source commit `22b502ad77784f4c7b1ca9d082c6c86cbc9ac778`, manifest version `0.4.2` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `--lagrange-checkout PATH --host-id NAME` | Source commit `ea27d5847bce68e8340e3456b23fdf1d6e1662f4`, manifest version `0.4.3` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | No source option | Locked `lagrange-server@0.4.0`, package gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 Source selection never resolves the installed package. A missing or invalid
 selection fails; it does not switch to the other choice or to mock storage.
-Manifest admission checks the selected identity's version: source `0.4.2` or
-published package `0.4.0`. The receipt's tagged selection and full revision also
-distinguish this performance candidate from the previously tested PR #240,
-main and release snapshots, which also declared `0.4.2`. Selection remains
-fixed even if the upstream performance branch advances.
-This source trial retains the published-package pin and its separate proof.
+The launcher checks the manifest version for each identity, `0.4.3` for the
+source checkout and `0.4.0` for the published package. The source checkout
+must match the full commit above, including after upstream main advances.
 
 Source admission requires the repository root, exact HEAD, a clean index and
 working tree, no added runtime source files, the tracked lockfile, and the
