@@ -177,10 +177,16 @@ function createObjectNavigator({adapter, presentationRegistry, commandRegistry, 
     }
     let record = null;
     let readError = null;
+    let writableSlots;
     try {
-      record = await adapter.readObject({
+      const request = {
         imageId: subject.imageId, objectId: subject.objectId, authority, blockId: readBlockId,
-      });
+      };
+      if (adapter.readObjectForNavigation) {
+        ({record, writableSlots} = await adapter.readObjectForNavigation(request));
+      } else {
+        record = await adapter.readObject(request);
+      }
     } catch (error) {
       readError = error;
     }
@@ -203,7 +209,8 @@ function createObjectNavigator({adapter, presentationRegistry, commandRegistry, 
     });
     // versionToken is transient concurrency state: a sibling field on the result,
     // NEVER part of the Presentation/context (see the navigate doc comment).
-    return inspect(subject, context, {versionToken: record.versionToken});
+    return inspect(subject, context, {versionToken: record.versionToken,
+      ...(writableSlots === undefined ? {} : {writableSlots})});
   }
 
   return Object.freeze({inspect, navigate});

@@ -6,6 +6,11 @@ import {createImageReadService} from '../hosts/image-read-service/server.js';
 import {createImageReadConnection, IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL,
   IMAGE_EDIT_PROTOCOL as protocol} from '../src/image-read-connection.js';
 
+import {readFile} from 'node:fs/promises';
+import {installDevelopmentEnvironment} from '../examples/native-cluster/demo-environment.js';
+import {createRemoteImageClientAdapter} from '../src/image-client-adapter.js';
+import {createThemeResolver} from '../src/theme-resolver.js';
+
 const enabled = {skip: Boolean(loadError), timeout: 15_000};
 const target = {imageId: IMAGE, objectId: 'object'};
 const twin = {imageId: IMAGE, objectId: 'twin'};
@@ -235,4 +240,27 @@ test('a v3 service needs the authenticated pair and an admitted text binding bef
   const {port} = await service.listen();
   const reply = await transport(port, f.tokens.get('alice'), {raw: JSON.stringify(request('session', {imageId: IMAGE}))});
   assert.equal(reply.status, 400, 'v3 must be explicitly configured');
+});
+
+test('the v3 navigation metadata leaves the real authorized Theme projection intact', enabled, async t => {
+  const f = await serving(t);
+  const runtimeUrl = process.env.LAGRANGE_IMAGES_URL ?? new URL('../../lagrange-images/src/runtime.js', import.meta.url).href;
+  const root = new URL('../', runtimeUrl);
+  const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+  const graph = await import(new URL(manifest.exports['./graph'], root).href);
+  const environment = await installDevelopmentEnvironment({api, graph, images: f.runtime.images, imageId: IMAGE, nonce: 'real-v3'});
+  f.contexts.set('alice', f.issue('alice', [...environment.objectIds, target.objectId, twin.objectId]));
+  const connection = f.connect('alice');
+  await connection.openSession();
+  const adapter = createRemoteImageClientAdapter({connection});
+  const resolver = createThemeResolver({readObject: adapter.readObject});
+  const first = await resolver.resolveCatalogDefault({imageId: IMAGE});
+  const color = first.tokens.find(token => token.path === 'text.primary');
+  assert.match(color.value, /^#[0-9a-f]{6}$/);
+  const [yes, no] = await Promise.all([target, twin].map(ref => adapter.readObjectForNavigation(ref)));
+  assert.deepEqual(yes.writableSlots, ['title']);
+  assert.deepEqual(no.writableSlots, []);
+  f.contexts.set('alice', f.issue('alice', [target.objectId]));
+  await assert.rejects(resolver.resolveCatalogDefault({imageId: IMAGE}));
+  assert.deepEqual((await adapter.readObjectForNavigation(target)).writableSlots, ['title']);
 });
