@@ -96,7 +96,9 @@ fn mapped_native_live_observation() {
     let restored = env::var("OE_LIVE_RESTORED").unwrap();
     drive(&mut app, |_| Path::new(&restored).exists());
     assert!(!app.ready());
+    assert_eq!(app.pending_commands(), 0);
     app.refresh_button().emit_clicked();
+    assert_eq!(app.pending_commands(), 1, "one actual toolbar action must request one Refresh");
     drive(&mut app, |v| v.ready() && v.location_text() == target_location
         && rgb(&tool(&project)) == recovered && text(&inspector).contains(&new_title));
     current(&app);

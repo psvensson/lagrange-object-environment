@@ -205,24 +205,21 @@ impl Viewer {
         renderer.adapter().set_intent_sink(Rc::new(move |event| {
             input.borrow_mut().push(Command::Activate(event));
         }));
-        // Production button wiring carries only directions into the existing
-        // FIFO. The shell chooses targets/cursors when each operation runs.
-        let input = queue.clone();
-        let notice = status.clone();
-        back.connect_clicked(move |_| {
-            let mut input = input.borrow_mut();
-            let dropped = input.dropped;
-            input.push(Command::Back);
-            if input.dropped != dropped { notice.set_text("Input queue full. Please wait."); }
-        });
-        let input = queue.clone();
-        let notice = status.clone();
-        forward.connect_clicked(move |_| {
-            let mut input = input.borrow_mut();
-            let dropped = input.dropped;
-            input.push(Command::Forward);
-            if input.dropped != dropped { notice.set_text("Input queue full. Please wait."); }
-        });
+        // A Viewer owns its three actual GTK toolbar bindings. The shell
+        // chooses navigation targets when the queued commands are admitted.
+        let bind_button = |button: &gtk4::Button, command: fn() -> Command| {
+            let input = queue.clone();
+            let notice = status.clone();
+            button.connect_clicked(move |_| {
+                let mut input = input.borrow_mut();
+                let dropped = input.dropped;
+                input.push(command());
+                if input.dropped != dropped { notice.set_text("Input queue full. Please wait."); }
+            });
+        };
+        bind_button(&back, || Command::Back);
+        bind_button(&forward, || Command::Forward);
+        bind_button(&refresh, || Command::Refresh);
         let (commands, mut requests) = async_mpsc::channel(1);
         let (close, mut closing) = watch::channel(false);
         let (notify, events) = mpsc::channel();
@@ -377,12 +374,7 @@ impl Viewer {
     /// Theme selection and following are not part of this window's policy.
     pub fn style_control(&self) -> NativeStyleControl { self.renderer.style_control() }
     pub fn enqueue_refresh(&mut self) {
-        if self.closing {
-            return;
-        }
-        if !self.queue.borrow_mut().push(Command::Refresh) {
-            self.status.set_text("Input queue full. Please wait.");
-        }
+        self.refresh.emit_clicked();
     }
     pub fn pending_commands(&self) -> usize {
         self.queue.borrow().commands.len()
