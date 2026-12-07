@@ -120,13 +120,6 @@ pub fn run(args: Vec<String>, executor: tokio::runtime::Handle) -> anyhow::Resul
             .map_err(anyhow::Error::msg)?,
     ));
     let window = viewer.borrow().window();
-    let refresh = viewer.borrow().refresh_button();
-    let weak = Rc::downgrade(&viewer);
-    refresh.connect_clicked(move |_| {
-        if let Some(viewer) = weak.upgrade() {
-            viewer.borrow_mut().enqueue_refresh();
-        }
-    });
     let weak = Rc::downgrade(&viewer);
     window.connect_close_request(move |_| {
         if let Some(viewer) = weak.upgrade() {

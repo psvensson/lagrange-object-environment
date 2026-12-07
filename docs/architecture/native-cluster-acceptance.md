@@ -613,3 +613,24 @@ Later package-lane image creation/navigation stages remain unproven. Do not
 synthesize a consumer lockfile inside `node_modules`, relax measured-build
 admission, attribute a source result to the package, increase deadlines or
 substitute mock storage.
+
+### Live observation through a mapped GTK window
+
+The `Native live observation / sqlite-network-gtk` job runs the checked-in
+development graph with the pinned public Images runtime, its LagrangeBackend
+on a file-backed SQLite application runtime, and the authenticated HTTP
+service. One real native Viewer opens the root member in live mode and follows
+its reference to the target. An independent principal uses the public Project
+rename and installed text-slot mutation bindings. The mapped window must show
+the new Project name, selected title and computed foreground on both actual
+panes before the harness can proceed. It retains both logical surface handles
+and the exact Back/Forward path.
+
+A fourth visible write triggers a Theme reread while the ordinary operator
+lacks read permission for the shadowed base foreground. The fixture records
+the actual authorized observation and refusal and the GTK action compares
+withdrawn styling with a rooted neutral disabled control. After grant
+restoration, a single explicit Refresh must recover the latest color, Project,
+selection and history. The final independent public snapshot must contain
+exactly the four expected writes and their intermediate revision payloads.
+The static source acceptance still requires full before/after equality.
