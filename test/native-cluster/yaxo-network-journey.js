@@ -66,6 +66,9 @@ export async function proveYaxoNetworkEdit({endpoint, observerToken, editorToken
       if (name !== 'text') assert.deepEqual(after.records[name], record);
     }
     assert.deepEqual(after.records.text.slots, {...before.records.text.slots, [change.slot]: {kind: 'text', value: 'Ada'}});
+    const stable = ({slots, _version, ...properties}) => properties;
+    assert.deepEqual(stable(after.records.text), stable(before.records.text));
+    assert.notEqual(after.records.text._version, before.records.text._version);
     return after;
   } finally { reader.close(); writer.close(); }
 }
