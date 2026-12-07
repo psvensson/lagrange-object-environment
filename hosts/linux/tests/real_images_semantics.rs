@@ -389,7 +389,6 @@ fn composition_uses_only_the_public_images_entry() {
             "image-client-adapter".to_string(),
             "native-smalltalk-browser".to_string(),
             "project-browser".to_string(),
-            "image-observation".to_string(),
             "portable-runtime".to_string(),
             "host/crypto-bootstrap".to_string(),
         ],
