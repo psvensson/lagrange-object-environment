@@ -78,15 +78,16 @@ test('exactly one seed and two joiners have nine distinct listeners and three se
 
 test('source research models three hosts on one physical machine and declares formation only on seed', () => {
   const input = {runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS};
-  const record = createDemoTopology({...input, selection: SOURCE_SELECTION, hostId: 'physical-host-1'});
+  const source = {...input, selection: SOURCE_SELECTION, hostId: 'physical-host-1'};
+  const record = createDemoTopology(source);
   const {nodes, topology, startupMs} = record;
   const modeledHostIds = IDS.map(id => `oe-local-research-${id}`);
   assert.equal(Object.isFrozen(record), true);
   assert.equal(Object.isFrozen(topology), true);
   assert.equal(Object.isFrozen(topology.modeledHostIds), true);
   assert.equal(startupMs, 600_000);
-  assert.equal(createDemoTopology({...input, application: 'yaxo'}).startupMs, 2_400_000);
-  assert.throws(() => createDemoTopology({...input, application: 'other'}));
+  assert.equal(createDemoTopology({...source, application: 'yaxo'}).startupMs, 2_400_000);
+  assert.throws(() => createDemoTopology({...source, application: 'other'}));
   assert.throws(() => createDemoTopology({...input, selection: undefined, application: 'yaxo'}));
   assert.deepEqual(topology, {profile: 'local-research', processCount: 3, configuredReplicationFactor: 3,
     physicalHostCount: 1, physicalHostId: 'physical-host-1', declaredHostCount: 3, modeledHostIds});
