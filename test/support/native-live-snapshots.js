@@ -27,4 +27,3 @@ export function nativeLiveSnapshots() {
   after.descriptor.name = 'Live project once';
   return [before, after];
 }
-
