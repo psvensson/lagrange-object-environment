@@ -102,3 +102,9 @@ This is durable Node consumer acceptance with a test-only SQLite Application
 Database driver. It is not a distributed-cluster recovery, native-host durable
 backend, launchable-product restoration or durable Perspective proof. Native
 durable E6 host assembly remains separate.
+
+## Source development deployment
+
+Selecting the YAXO application provisions the canonical import in the seed's image. The development Project includes the parsed document and a direct member for its text node. The observer has object-read grants for the demo and the parser’s returned objects. A distinct private editor credential adds one object-write grant for that text node. The service takes its Block identity from the install receipt. Both clients read the current token on the network. The native Smalltalk `string` getter independently reads the application result.
+
+The YAXO source job preserves bounded before-and-after snapshots of the parsed objects and the image history frontier. Its one authorized text write must advance the frontier once. A stale token and a read-only principal must each leave the winning value intact. The original source browsing job retains its complete-image equality check.

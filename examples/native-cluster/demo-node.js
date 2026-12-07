@@ -1,6 +1,8 @@
 import {writeDemoDiagnostic} from './demo-diagnostics.js';
 // Private owned entry; imports only public Lagrange and Images composition.
 import {readFile} from 'node:fs/promises';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {createDevelopmentDeployment} from './deployment.js';
 import {validateRuntimeSelection} from './runtime-selection.js';
 import {createImageReadService} from '../../hosts/image-read-service/server.js';
@@ -19,6 +21,9 @@ serveDemoWorker({writeDiagnostic: writeDemoDiagnostic, async initialize() {
   return createDemoNodeLifecycle({configuration: config.node.configuration,
     role: config.node.role, createRuntime: createEmbeddedLagrange, evidenceDirectory: config.evidenceDirectory,
     createDeployment: (runtime, cleanupFailure) => createDevelopmentDeployment(
-      {...config.deployment, selection}, {lagrangeRuntime: runtime, cleanupFailure}),
+      {...config.deployment, selection}, {lagrangeRuntime: runtime, cleanupFailure,
+        ...(config.deployment.application === 'yaxo' ? {stage(name) {
+          writeFileSync(join(config.evidenceDirectory, 'yaxo-stage'), name, {mode: 0o600});
+        }} : {})}),
     createService: createImageReadService});
 }});

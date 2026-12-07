@@ -1,7 +1,7 @@
 // Source-development acceptance uses the same launcher and cohort as the demo.
 // Compile both native artifacts before invoking this file.
 import assert from 'node:assert/strict';
-import {access, realpath, stat, writeFile} from 'node:fs/promises';
+import {access, readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -69,7 +69,18 @@ export async function main(args = process.argv.slice(2)) {
         JSON.stringify({...receipt, event: 'native-source-session-closed'}, null, 2),
         {flag: 'wx', mode: 0o600});
       if (controller.signal.aborted) throw controller.signal.reason;
-    } catch (error) { primary = error; }
+    } catch (error) {
+      primary = error;
+      if (options.application === 'yaxo' && context.runDirectory) {
+        const progress = await readFile(join(context.runDirectory, 'evidence', 'yaxo-stage'), 'utf8').catch(() => null);
+        const stages = ['runtime-start', 'image-create', 'graph-install', 'standard image', 'native YAXO import',
+          'tokenizer initialization', 'native parse', 'binding-install'];
+        if (stages.includes(progress)) {
+          phases.push({stage: 'YAXO installation reached ' + progress, elapsedMs: Math.round(performance.now() - started)});
+          process.stderr.write('Last YAXO installation stage: ' + progress + '\n');
+        }
+      }
+    }
     if (process.env.OE_SOURCE_EVIDENCE_DIR) {
       try {
         exported = await exportSourceEvidence({directory: process.env.OE_SOURCE_EVIDENCE_DIR, ...context,

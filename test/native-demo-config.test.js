@@ -22,6 +22,15 @@ const PACKAGE = {name: 'lagrange-server', version: PUBLISHED_PACKAGE.version, gi
   type: 'module', main: 'src/public-api.js', exports: {'.': './src/public-api.js'}};
 const SOURCE_SELECTION = {...SOURCE_DEVELOPMENT, specifier: 'file:///source/src/public-api.js'};
 
+test('YAXO editing is explicitly selected on the source-development runtime', () => {
+  const basic = ['--images-checkout', 'images', '--native-binary', 'viewer'];
+  assert.throws(() => parseDemoArguments([...basic, '--application', 'yaxo']), /requires --lagrange-checkout/);
+  const source = [...basic, '--lagrange-checkout', 'lagrange', '--host-id', 'local'];
+  assert.equal(parseDemoArguments(source).application, undefined);
+  assert.throws(() => parseDemoArguments([...source, '--application', 'other']), /requires --lagrange-checkout/);
+  assert.equal(parseDemoArguments([...source, '--application', 'yaxo']).application, 'yaxo');
+});
+
 test('help needs no paths and strict arguments refuse unknown or missing inputs', () => {
   assert.deepEqual(parseDemoArguments(['--help']), {help: true});
   for (const args of [[], ['--images-checkout', '/image'], ['--unknown'], ['positional']]) {

@@ -7,6 +7,17 @@ permissions:
   contents: read
 jobs:
   native-source-development:
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: native-source-development
+            arguments: ''
+            artifact: native-source-evidence
+          - job: native-source-yaxo-edit
+            arguments: '--application yaxo'
+            artifact: native-source-yaxo-evidence
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -80,14 +91,14 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-source.js \
             "$(cat /tmp/native-source-test-path)" \
             --lagrange-checkout "$GITHUB_WORKSPACE/lagrange-source" \
-            --host-id "$(hostname)" \
+            --host-id "$(hostname)" ${{ matrix.arguments }} \
             --images-checkout "$GITHUB_WORKSPACE/lagrange-images" \
             --native-binary "$GITHUB_WORKSPACE/lagrange-object-environment/hosts/linux/target/debug/lagrange-host-linux"
       - name: Retain bounded source evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: native-source-evidence-${{ github.run_attempt }}
+          name: ${{ matrix.artifact }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/native-source-evidence/manifest.json
             ${{ runner.temp }}/native-source-evidence/diagnostics.json

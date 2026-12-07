@@ -28,6 +28,7 @@ export function parseDemoArguments(args) {
     'data-parent': {type: 'string'},
     'lagrange-checkout': {type: 'string'},
     'host-id': {type: 'string'},
+    application: {type: 'string'},
   }});
   if (values.help) return Object.freeze({help: true});
   if (!values['images-checkout'] || !values['native-binary']) {
@@ -35,11 +36,15 @@ export function parseDemoArguments(args) {
   }
   const source = Object.hasOwn(values, 'lagrange-checkout');
   if (source && !values['lagrange-checkout']) throw new TypeError('--lagrange-checkout must name a source checkout');
+  if (Object.hasOwn(values, 'application') && (values.application !== 'yaxo' || !source)) {
+    throw new TypeError('--application yaxo requires --lagrange-checkout');
+  }
   if (!source && Object.hasOwn(values, 'host-id')) throw new TypeError('--host-id requires --lagrange-checkout');
   return Object.freeze({help: false,
     imagesCheckout: resolve(values['images-checkout']),
     nativeBinary: resolve(values['native-binary']),
     dataParent: values['data-parent'] ? resolve(values['data-parent']) : null,
+    ...(values.application ? {application: values.application} : {}),
     ...(source ? {lagrangeCheckout: resolve(values['lagrange-checkout']), hostId: sourceHostId(values['host-id'])} : {})});
 }
 
@@ -168,6 +173,9 @@ export async function verifyDemoPrerequisites(options, {
 } = {}) {
   const source = options.lagrangeCheckout !== undefined;
   const hostId = source ? sourceHostId(options.hostId) : undefined;
+  if (options.application !== undefined && (!source || options.application !== 'yaxo')) {
+    throw new TypeError('The YAXO application requires the qualified source runtime');
+  }
   if (!source && options.hostId !== undefined) throw new TypeError('--host-id requires --lagrange-checkout');
   const selection = await admitRuntimeSelection(options, runtimeDependencies);
   const imagesCheckout = await realpath(options.imagesCheckout);

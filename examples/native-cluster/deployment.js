@@ -35,6 +35,14 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
   const expected = await credential(config.credentialFile);
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
+  const editable = config.application === 'yaxo';
+  if ((config.application !== undefined && !editable) || (editable && selection.kind !== 'source-development')) {
+    throw new TypeError('The YAXO application requires the qualified source runtime');
+  }
+  const editorCredential = editable ? await credential(config.editorCredentialFile) : null;
+  if (editorCredential && timingSafeEqual(editorCredential, expected)) {
+    throw new TypeError('The editor requires a distinct credential');
+  }
   const api = await import(config.imagesRuntime);
   const imagesRoot = new URL('../', config.imagesRuntime);
   const manifest = JSON.parse(await readFile(new URL('package.json', imagesRoot), 'utf8'));
@@ -62,6 +70,8 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
   try {
     assert.equal(runtime.backend.kind, 'lagrange');
     assert.equal(runtime.backend.durable, true);
+    const installApplication = editable
+      ? (await import('./yaxo-application.js')).admitYaxoApplication({runtime}) : null;
     stage('image-create');
     await runtime.images.createImage({id: IMAGE});
     stage('graph-install');
@@ -85,6 +95,15 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
     await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
       key: 'environment-catalog', role: 'environment',
       target: api.objectRef(environment.catalogRef.imageId, environment.catalogRef.objectId)});
+    let application = null;
+    if (installApplication) {
+      application = await installApplication({api, imageId: IMAGE, editing: true,
+        stage(name, run) { stage(name); return run(); }});
+      await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
+        key: 'application/root', role: 'application-root', target: application.objects.document});
+      await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
+        key: 'application/text', role: 'application-text', target: application.objects.text});
+    }
     stage('binding-install');
     const types = {
       'slot-value': {kind: 'record', fields: [{name: 'value', type: 'string'}]},
@@ -105,12 +124,38 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       functionName: 'observe', parameters: ['string'], result: 'obs-result', types: OBSERVATION_TYPE_DECLARATIONS});
     await api.installImageObservationBinding({images: runtime.images, imageId: IMAGE,
       callableInterface: api.objectRef(IMAGE, 'observe-interface'), bindingId: 'observe-binding', blockId: OBSERVATION_BLOCK});
-    const authority = runtime.authority.issue({principal: 'development-operator',
-      grants: [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds].map((id) => ({
-        operation: 'object/read', resource: api.objectResource(IMAGE, id),
-      }))});
+    const readableIds = [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds];
+    if (application) {
+      for (const ref of Object.values(application.objects)) {
+        assert.equal(ref.kind, 'ref');
+        assert.equal(ref.imageId, IMAGE);
+        readableIds.push(ref.objectId);
+      }
+    }
+    const readGrants = [...new Set(readableIds)].map(id => ({
+      operation: 'object/read', resource: api.objectResource(IMAGE, id),
+    }));
+    const contexts = new Map([['development-operator',
+      runtime.authority.issue({principal: 'development-operator', grants: readGrants})]]);
+    if (application) {
+      contexts.set('development-editor', runtime.authority.issue({principal: 'development-editor',
+        grants: [...readGrants, {operation: 'object/write',
+          resource: api.objectResource(IMAGE, application.objects.text.objectId)}]}));
+    }
     const adapter = createImageClientAdapter({...api, ...runtime});
-    const snapshot = async () => ({
+    async function applicationSnapshot() {
+      const records = {};
+      for (const [name, ref] of Object.entries(application.objects)) {
+        records[name] = await runtime.images.getObject(IMAGE, ref.objectId);
+      }
+      const activation = await runtime.invocations.sendMessage({languageId: 'symmetric-smalltalk',
+        receiver: application.objects.text, message: api.textValue('string'), arguments: []}, {dispatchImage: IMAGE});
+      const value = await runtime.executor.execute(activation);
+      return {application: 'YAXO', records, value, frontier: await runtime.images.frontier(IMAGE),
+        descriptor: await api.readProjectDescriptor({images: runtime.images, imageId: IMAGE, projectId: PROJECT})};
+    }
+
+    const snapshot = application ? applicationSnapshot : async () => ({
       descriptor: await api.readProjectDescriptor({images: runtime.images, imageId: IMAGE, projectId: PROJECT}),
       project: await runtime.images.getObject(IMAGE, api.projectObjectId(PROJECT)),
       root: await runtime.images.getObject(IMAGE, 'root'),
@@ -120,12 +165,15 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
     });
     return {
       service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
+        ...(application ? {textSlotEdit: {objectId: application.objects.text.objectId,
+          blockId: application.mutationBlock.objectId}} : {}),
         authenticateRequest(request) {
           const supplied = Buffer.from(request.headers.authorization ?? '');
-          return supplied.length === expected.length && timingSafeEqual(supplied, expected)
-            ? 'development-operator' : null;
+          if (supplied.length !== expected.length) return null;
+          if (timingSafeEqual(supplied, expected)) return 'development-operator';
+          return editorCredential && timingSafeEqual(supplied, editorCredential) ? 'development-editor' : null;
         },
-        authorityForIdentity: (identity) => identity === 'development-operator' ? authority : null,
+        authorityForIdentity: identity => contexts.get(identity) ?? null,
         principalForAuthority: (context) => runtime.authority.principalOf(context),
       },
       provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable,
@@ -133,7 +181,7 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
         expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection},
       snapshot,
       // Trusted in-process test seam only; never exposed over HTTP.
-      revoke: () => runtime.authority.revoke(authority),
+      revoke: () => runtime.authority.revoke(contexts.get('development-operator')),
       close: () => runtime.close(),
     };
   } catch (error) {

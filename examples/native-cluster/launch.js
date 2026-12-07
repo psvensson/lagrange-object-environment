@@ -18,7 +18,7 @@ import {createDemoProgress} from './demo-progress.js';
 import {IMAGE, PROJECT} from './deployment.js';
 
 const HELP = `Usage: npm run demo:native -- --images-checkout PATH --native-binary PATH [--data-parent PATH]
-       [--lagrange-checkout PATH --host-id NAME]
+       [--lagrange-checkout PATH --host-id NAME [--application yaxo]]
 
 Starts three isolated local Lagrange processes, installs a demonstration image,
 and opens the native Project/inspector. Requires the admitted clean Images
@@ -46,10 +46,10 @@ async function reservePorts() {
   }
 }
 
-function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile, runDirectory}) {
+function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile, application, runDirectory}) {
   return startDemoProcess({file: nativeBinary,
     args: ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT,
-      '--credential-file', credentialFile, '--member', 'root'],
+      '--credential-file', credentialFile, '--member', application === 'yaxo' ? 'application/text' : 'root'],
     label: 'native-client', logFile: join(runDirectory, 'native-client.log'), onFailure,
     options: {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C'}}});
 }
@@ -62,7 +62,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
   acceptanceDeadline, verifyPrerequisites = verifyDemoPrerequisites, runCohort = runDemoCohort} = {}) {
   if (process.platform !== 'linux') throw new Error('This demo requires the native Linux host');
   const started = performance.now();
-  let credentialFile, shutdownCeiling, primary, runDirectory, provenance, selection;
+  let credentialFile, editorCredentialFile, shutdownCeiling, primary, runDirectory, provenance, selection;
   const guard = () => {
     if (signal.aborted) throw signal.reason ?? new Error('Demo interrupted');
     if (acceptanceDeadline !== undefined && performance.now() >= acceptanceDeadline - DEMO_CLEANUP_MS) {
@@ -86,11 +86,18 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       nodeIds: Array.from({length: 3}, () => randomUUID())});
     credentialFile = join(runDirectory, 'credential');
     await writeFile(credentialFile, randomBytes(32).toString('hex') + '\n', {flag: 'wx', mode: 0o600});
+    if (options.application === 'yaxo') {
+      editorCredentialFile = join(runDirectory, 'editor-credential');
+      await writeFile(editorCredentialFile, randomBytes(32).toString('hex') + '\n', {flag: 'wx', mode: 0o600});
+      guard();
+    }
     const configs = new Map();
     for (const node of nodes) {
       guard();
       const config = {node, selection, evidenceDirectory,
-        deployment: {selection, credentialFile, imagesRuntime: prerequisites.imagesRuntime,
+        deployment: {selection, credentialFile,
+          ...(editorCredentialFile && node.index === 0 ? {application: options.application, editorCredentialFile} : {}),
+          imagesRuntime: prerequisites.imagesRuntime,
           restPort: ports[0], adminPort: ports[1], transportPort: ports[2],
           dataDir: nodes[0].configuration.storage.dataDir, nonce: randomUUID()}};
       const path = join(runDirectory, `node-${node.index}.json`);
@@ -144,7 +151,8 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       },
       startNative(endpoint, onFailure) {
         return createNativeClient({endpoint, onFailure, nativeBinary: prerequisites.nativeBinary,
-          credentialFile, runDirectory, selection, seedControl});
+          credentialFile, runDirectory, selection, seedControl,
+          ...(editorCredentialFile ? {application: options.application, editorCredentialFile} : {})});
       },
     });
     guard();
@@ -158,8 +166,9 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     }
   } catch (error) { primary = error; }
   finally {
-    if (credentialFile) {
-      try { await unlink(credentialFile); }
+    for (const file of [credentialFile, editorCredentialFile]) {
+      if (!file) continue;
+      try { await unlink(file); }
       catch (error) {
         if (error.code !== 'ENOENT') {
           primary = primary ? new AggregateError([primary, error],
