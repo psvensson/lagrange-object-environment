@@ -72,8 +72,8 @@ const {compositor} = lifecycle;
 try {
   await lifecycle.start({
     selection: {kind: 'catalog-default', imageId},
-    authority, blockId: readBlockId, observationBlockId,
-    // Optional intervalMs is forwarded to the existing observation owner.
+    authority, blockId: readBlockId,
+    openObservation: options => adapter.openObservation({...options, authority, blockId: observationBlockId}),
   });
   // Or selection: {kind: 'explicit', themeRef}.
   // Open/present views through compositor; observe lifecycle.done for failure.
@@ -84,8 +84,10 @@ try {
 
 The factory returns `{compositor, start, done, close}`. The Session's principal
 is descriptive identity, never an authority token or a profile lookup shortcut.
-Each follow receives exactly its caller's authority and read/observation binding
-ids. Only resolved scalar tokens reach the adapter; Theme refs, cursors and
+Each follow receives its read context and its bound `openObservation` function.
+Local composition can set the empty-pull interval when it binds acquisition.
+Authenticated remote composition passes the remote adapter's opener directly
+and leaves read binding selection with the server. Only resolved scalar tokens reach the adapter; Theme refs, cursors and
 grants do not. Absence, denial or invalid catalog state never selects a palette
 from code. The tagged selection is explicit and image-local.
 
@@ -97,8 +99,8 @@ active Theme, starting a second follow or destroying an existing composition.
 A failed first attempt is terminal; there is no implicit retry or restart.
 
 The lifecycle owns an AbortController before dispatching the follow, including
-before the initial observation anchor returns. It delegates anchoring and every
-read to ThemeResolver. Successful start requires an accepted initial synchronous
+before the initial observation anchor returns. ThemeResolver acquires the lease before issuing any read.
+ImageClientAdapter owns its anchor, cursor advancement and retirement. Successful start requires an accepted initial synchronous
 style application and no intervening close or terminal failure. A stopped follow
 handle alone is not evidence of readiness.
 
@@ -146,12 +148,19 @@ callback**. No-late-style guarantees apply to the supported synchronous browser
 setter, not arbitrary asynchronous injected host code.
 
 Failure has one ordered record: original Theme/start/style error, optional
-withdrawal error, then optional reporter error. The reporter receives the
+withdrawal error, optional reporter error, then an independent follow/lease
+retirement error if one occurs. The reporter receives the
 original error or an `AggregateError` containing original plus withdrawal error.
-It is never called recursively to report its own failure. `start` (when startup
+When an initial read and lease retirement both fail, the resolver identifies
+the two failures for that specific follow attempt. An aggregate thrown by the
+read itself retains its identity, including one originating in another follow.
+The reporter is never called recursively to report its own failure. `start` (when startup
 failed) and `done` reject with the same recorded follow failure: preserve the
 original error object if it is the only failure, otherwise use an `AggregateError`
-with the original as `cause` and ordered underlying errors. Thrown values are
+with the original as `cause` and ordered underlying errors. Failed startup
+waits for retirement before publishing that result, including when a reporter
+triggers close. A clean caller-requested close may reject startup promptly
+with cancellation while `done` and `close` still join retirement. Thrown values are
 preserved, not replaced by strings. A later rejection of an unsupported callback's
 thenable is handled but cannot rewrite an already-settled result.
 

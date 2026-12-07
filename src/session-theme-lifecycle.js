@@ -1,4 +1,5 @@
 import {Session} from './model.js';
+import {themeStartupFailureFor} from './theme-resolver.js';
 import {createCompositor, RENDERER_ADAPTER_METHODS} from './compositor.js';
 
 // Custody belongs to this interaction owner, not Session.state or a host's
@@ -112,6 +113,11 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     followFailure = failureResult(failureErrors, 'Session Theme following failed');
   }
 
+  function appendRetirementFailure(error) {
+    failureErrors.push(error);
+    followFailure = failureResult(failureErrors, 'Session Theme following failed');
+  }
+
   function settleFollow() {
     if (followSettled) return;
     followSettled = true;
@@ -131,10 +137,8 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
 
   function dispatchFollow(options) {
     if (closePromise) return null;
-    const {selection, authority, blockId, observationBlockId, intervalMs} = options ?? {};
-    const common = {authority, blockId, observationBlockId,
-      signal: controller.signal, onUpdate, onError: fail,
-      ...(intervalMs === undefined ? {} : {intervalMs})};
+    const {selection, authority, blockId, openObservation} = options ?? {};
+    const common = {authority, blockId, openObservation, signal: controller.signal, onUpdate, onError: fail};
     if (selection && !Array.isArray(selection) && Object.hasOwn(selection, 'kind')
         && Object.keys(selection).length === 2) {
       if (selection.kind === 'catalog-default' && Object.hasOwn(selection, 'imageId')) {
@@ -155,34 +159,49 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     // Store the bootstrap/retirement promises before invoking injected code.
     // Close waits on these, NEVER on the public start result (which may reject
     // cancellation or report a failure while retirement is still finishing).
-    const bootstrap = Promise.resolve().then(() => dispatchFollow(options));
+    let attempt;
+    const bootstrap = Promise.resolve().then(() => {
+      attempt = dispatchFollow(options);
+      return attempt;
+    });
     bootstrap.catch(() => {});
-    retirement = bootstrap.then(following => following?.done, error => { fail(error); })
+    retirement = bootstrap.then(following => following?.done, error => {
+      const parts = themeStartupFailureFor(attempt, error);
+      if (parts) {
+        fail(parts.original);
+        appendRetirementFailure(parts.retirement);
+      } else fail(error);
+    })
       .then(() => {
         if (!closePromise && !failureErrors) fail(new Error('Theme follow ended unexpectedly'));
         settleFollow();
       }, error => {
         // A cleanup/worker failure is still observable, even during close.
         // Preserve a prior Theme/reporting error rather than replacing it.
-        if (failureErrors) {
-          failureErrors.push(error);
-          followFailure = failureResult(failureErrors, 'Session Theme following failed');
-        } else fail(error);
+        if (failureErrors) appendRetirementFailure(error);
+        else fail(error);
         settleFollow();
       });
     retirement.catch(() => {});
 
-    const result = bootstrap.then(following => {
+    const result = bootstrap.then(async following => {
+      // A lease can terminate after the first accepted style, before this
+      // continuation sees the handle. Let the follow publish its actual error.
+      // A recorded startup failure must join retirement even if reporting
+      // triggered close. Only a clean caller-requested close may return
+      // cancellation promptly while the retirement receipt is still pending.
+      if (failureErrors || (following?.signal?.aborted && !closePromise)) await retirement;
       // A reporter-triggered close is cleanup AFTER the recorded failure; it
       // must not relabel that failure as caller-requested cancellation.
       if (failureErrors) throw followFailure;
       if (closePromise) throw new SessionThemeCancelledError();
       if (!initialized || following?.signal?.aborted) {
         fail(new Error('Theme follow did not establish an active initial style'));
+        await retirement;
         throw followFailure;
       }
-    }, error => {
-      fail(error);
+    }, async () => {
+      await retirement;
       throw followFailure;
     });
     result.catch(() => {});

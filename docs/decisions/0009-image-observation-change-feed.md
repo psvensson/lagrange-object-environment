@@ -10,9 +10,8 @@ changed is the *content* of the feed: for restricted principals the feed is a **
 invalidation** (`{type, kind, objectId, cursor}` — identity + kind + opaque cursor, **never** the
 record payload, **never** a global revision), and state is re-read via the authorized `readObject`
 seam. Top.4 Slice A adds bounded fanout for an explicitly authenticated remote
-connection. Local explicit observation keeps its existing per-call loop; the
-remote feed is scoped to one actual connection and image, not every client of an
-image. Native Session/follow adoption remains a later slice.
+connection. Slice B1 adds private local leases and makes bound lease acquisition
+the live Theme port on both adapters. Native Session/follow adoption remains a later slice.
 
 ## Context
 
@@ -49,9 +48,30 @@ opaque cursor advancement and empty-pull delay to `image-observation.js`. Each
 explicit local observation owns its own loop. Errors surface to the caller;
 there is no automatic retry or reconnect.
 
-The authenticated remote adapter instead exposes an owned lease, described
-below. Both paths deliver the same metadata-only `Change` shape. Neither path
-promises push delivery or a particular real-time latency.
+For live Theme activation the composition supplies one bound function,
+`openObservation({imageId, signal})`. The local composition binds
+`adapter.openObservation({imageId, authority, blockId, signal, intervalMs})`
+to the actual authority and installed observation Block. Admission checks the
+context with its issuing service and selects the installed immutable local
+observation Block/code representation through the adapter's shared target
+check. Both local entrypoints admit the lease only after the actual authorized
+empty-cursor activation; the Images executor owns descriptor and callable ABI
+validation before history access. Server pre-listen `bindObservation` still
+uses the required public parser/interface checks without executing the Block.
+Both share the target selection and pull implementation; neither a private
+Images import nor an optional-helper fallback is needed. Each acquisition owns
+a private bounded feed. Every pull executes under that context. The optional local empty-pull interval must be
+finite and nonnegative and defaults to 50 ms. An authenticated remote
+composition passes its adapter's opener directly.
+
+Both acquisitions return the same frozen lease and reuse the same feed
+implementation. Local acquisition requires an initial empty event list and a
+nonempty high-water cursor. Successful lease batches require nonempty result
+and event cursors. An abort during local target selection or a prepared
+invocation retires the consumer promptly and prevents additional admission reads
+or a new executor dispatch after the stop fence. Bound pulls verify the prepared
+activation against the selected Block/code identities. Already dispatched Images
+work can still settle later.
 
 ### The normalized Change
 
@@ -139,7 +159,7 @@ receipt: owned stop resolves it, operational failure rejects it. Callers observe
 the rejection immediately and join it during their own cleanup. These receipts
 acknowledge subscription retirement, not settlement of uncancellable server work.
 
-The feed has one outstanding pull and one 50 ms empty-pull delay. No lease chooses
+The remote feed has one outstanding pull and one 50 ms empty-pull delay. No lease chooses
 an independent interval. With no leases, polling quiesces. A later explicit
 acquisition anchors again; a failed feed never retries itself. The connection
 separately retains its one observation-dispatch slot until the actual transport
@@ -184,8 +204,8 @@ A true push/subscribe feed would be an image-level addition. Per ADR 0002 that i
 - If push is ever added below, only the adapter changes; the presentation-facing `Change`/async-iteration contract can survive unchanged.
 
 Slice A proves the binding, authenticated transport and bounded lease mechanics.
-Canonical Theme/Project/selected-object lease adoption and the production native
-Session remain top.4 B/C. A transport/feed result does not establish live GTK
+B1 adopts the lease in ThemeResolver and browser Session Theme composition.
+Project and selected-object adoption and the production native Session remain top.4 B2/B3/C. A transport/feed result does not establish live GTK
 updates or real source-cluster observation.
 
 ## Alternatives considered
