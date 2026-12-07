@@ -1,8 +1,7 @@
 # 0017 — A remote read service composes existing authorized Images operations
 
-Accepted in Bead 6g7. Subsequent amendments cover authenticated sessions and
-observation (top.4 A), bound Theme observation (top.4 B1), and the explicitly
-enabled single-object text edit (8mf.1).
+Accepted in Bead 6g7. Subsequent amendments cover authenticated sessions, Theme and selected-object observation (top.4), and the explicitly enabled single-object text edit (8mf.1).
+
 
 ## Context
 
@@ -137,6 +136,10 @@ ThemeResolver acquires through the same per-follow port in both compositions.
 A local host binds the actual Images authority and observation Block. A remote
 host passes the authenticated adapter's opener directly. The resolver acquires
 before the first Theme read, then uses the lease for metadata invalidation.
+A live Project generation uses this same bound port before its first Project read.
+ProjectBrowser rereads the canonical Project under its separately supplied read context.
+EnvironmentShell uses the same bound port for the selected object. Each matching
+change triggers an inspector reread under its separately supplied read context.
 
 The connection permits one observation dispatch at a time in addition to its
 ordinary pending-request bound. That slot remains held until the actual transport

@@ -130,14 +130,13 @@ test('EnvironmentShell end-to-end: select, follow, and fresh-authorized Back/For
   // --- follow B: mutate it EXTERNALLY -> authorized observation -> reread ---
   const updates = [];
   const follow = shell.followSelected({
-    observe: (imageId, opts) => adapter.observe(imageId, opts),
+    openObservation: opts => adapter.openObservation({...opts, authority: readAuthority(createdB.objectId), blockId: IDS.observationBlockId}),
     imageId: IMAGE,
     authority: readAuthority(createdB.objectId),
-    observationBlockId: IDS.observationBlockId,
     readBlockId: IDS.readBlockId,
     onUpdate: (d) => updates.push(d),
   });
-  await new Promise((r) => setTimeout(r, 50)); // let the lane anchor live-follow
+  await follow.ready;
 
   // Mutate B to a value the UI never displayed, through a REAL authorized command.
   await adapter.mutateObject({
@@ -163,7 +162,7 @@ test('EnvironmentShell end-to-end: select, follow, and fresh-authorized Back/For
   const attaches = rendererAdapter.calls().filter((c) => c.method === 'attachPresentation');
   assert.equal(attaches[attaches.length - 1].detail.presentationDescriptor.parameters.fields['probe-title'].value, 'B-EXTERNAL-EDIT');
 
-  follow.stop();
+  await follow.stop();
   // History retains B's identity, never its previous read grant or records.
   // A current context authorized only for A must fail when Forward revisits B.
   const back = await shell.goBack({authority: readAuthority(createdA.objectId), readBlockId: IDS.readBlockId});
@@ -518,14 +517,13 @@ test('olm: edit-during-active-follow defers the self-observation reread; a secon
   let resolveDeferred;
   const deferredSeen = new Promise((r) => { resolveDeferred = r; });
   const follow = shell.followSelected({
-    observe: (imageId, opts) => adapter.observe(imageId, opts),
+    openObservation: opts => adapter.openObservation({...opts, authority: readAuthority(created.objectId), blockId: IDS.observationBlockId}),
     imageId: IMAGE,
     authority: readAuthority(created.objectId),
-    observationBlockId: IDS.observationBlockId,
     readBlockId: IDS.readBlockId,
     onDeferred: () => resolveDeferred(),
   });
-  await new Promise((r) => setTimeout(r, 50)); // let the lane anchor live-follow
+  await follow.ready;
 
   // --- THE RACE WINDOW: an edit whose Command holds AFTER the commit ---------
   let releaseGate;
@@ -609,16 +607,15 @@ test('olm: edit-during-active-follow defers the self-observation reread; a secon
   await shell.selectObject(ref(created.objectId), {authority: readAuthority(created.objectId), readBlockId: IDS.readBlockId});
   let resolveDeferred2;
   const deferredSeen2 = new Promise((r) => { resolveDeferred2 = r; });
-  follow.stop();
+  await follow.stop();
   const follow2 = shell.followSelected({
-    observe: (imageId, opts) => adapter.observe(imageId, opts),
+    openObservation: opts => adapter.openObservation({...opts, authority: readAuthority(created.objectId), blockId: IDS.observationBlockId}),
     imageId: IMAGE,
     authority: readAuthority(created.objectId),
-    observationBlockId: IDS.observationBlockId,
     readBlockId: IDS.readBlockId,
     onDeferred: () => resolveDeferred2(),
   });
-  await new Promise((r) => setTimeout(r, 50));
+  await follow2.ready;
   let releaseGate2;
   gates.set('edit-three', {promise: new Promise((r) => { releaseGate2 = r; })});
   const editThree = shell.handleEditField({
@@ -643,8 +640,8 @@ test('olm: edit-during-active-follow defers the self-observation reread; a secon
     'the token subject remains the root (the deferred B-observation was moot)');
   assert.equal(await readTitle(), 'edit-three', 'the held edit still committed to B in the image');
 
-  follow2.stop();
-  follow.stop();
+  await follow2.stop();
+  await follow.stop();
   await compositor.destroy();
 });
 

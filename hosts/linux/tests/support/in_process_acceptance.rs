@@ -350,21 +350,12 @@ pub fn run_in_process_acceptance(
         "globalThis.__session.follow()",
         "follow",
     );
-    assert_exact_keys(&follow, &["following", "asyncIterable"], "follow");
+    assert_exact_keys(&follow, &["following", "anchored"], "follow");
     assert_eq!(
         follow,
-        json!({"following": true, "asyncIterable": true}),
-        "follow must consume an async-iterable observation lane"
+        json!({"following": true, "anchored": true}),
+        "follow must anchor its lease and finish the selected reread before the write"
     );
-    let poll_count = poll_until(
-        runtime,
-        actor,
-        host,
-        "globalThis.__session.obsPollCount()",
-        |v| v.as_u64().unwrap_or(0) >= 1,
-        "follow anchor: at least one completed poll",
-    );
-    assert_nonnegative_integer(&poll_count, "obsPollCount");
     let observed_mutation = run_json_while_pumping(
         runtime,
         actor,
