@@ -104,7 +104,9 @@ test('remote ProjectBrowser and shell navigate ordinary refs with readonly capab
   const opened = await browser.open(createProjectSubject({imageId: IMAGE, projectId: PROJECT}));
   assert.equal(opened.presentationDescriptor.parameters.project.name, 'Current integration');
   assert.ok(!JSON.stringify(semanticUiForPresentation(opened.presentationDescriptor)).includes('"editable"'));
-  assert.throws(() => browser.follow(), /observation is unavailable/);
+  assert.throws(() => browser.open(browser.activeSubject(), {live: {
+    openObservation: adapter.openObservation, signal: new AbortController().signal,
+  }}), /requires a bound openObservation/);
   await shell.handleActivateItem({key: 0, viewId: browser.viewId, resolveItem: browser.resolveItem});
   const displayed = () => compositor.liveView(shell.inspectorViewId).presentationDescriptor;
   assert.equal(displayed().kind, 'unauthorized-reference');

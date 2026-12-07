@@ -170,12 +170,11 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
     throw new TypeError('createProjectBrowser requires a Compositor (openView, presentOn, closeView, liveView)');
   }
 
-  let generation = 0;
+  let generation = null;
   let activeSubject = null;
   let projectViewOpen = false;
   let lane = Promise.resolve();
-  const follows = new Set();
-  let generationCancellation = createGenerationCancellation();
+  let closure = null;
 
   // THE TRANSIENT PROJECT EDIT TOKEN (okv Slice B; ownership row 26). Images'
   // version-aware read returns {descriptor, versionToken}; ONLY the descriptor
@@ -219,21 +218,6 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
     return paired.versionToken;
   }
 
-  function createGenerationCancellation() {
-    let cancel;
-    const promise = new Promise((resolve) => {
-      cancel = () => resolve(GENERATION_CANCELLED);
-    });
-    return {promise, cancel};
-  }
-
-  function beginGeneration() {
-    generationCancellation.cancel();
-    generation += 1;
-    generationCancellation = createGenerationCancellation();
-    return Object.freeze({generation, cancelled: generationCancellation.promise});
-  }
-
   function enqueue(operation) {
     const result = lane.then(operation, operation);
     lane = result.catch(() => {});
@@ -244,13 +228,14 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
   // discovery unchanged, and the token carried beside the presentation for the
   // pairing done by open/refresh. Never public: a browse-obtained token would be
   // a second, unpaired token source.
-  async function browseWithToken(subject, {authority = null} = {}) {
+  async function browseWithToken(subject, {authority = null} = {}, signal) {
     const required = requireProjectSubject(subject);
-    const read = await adapter.readProject({
+    const read = await whileActive(signal, () => adapter.readProject({
       imageId: required.imageId,
       projectId: required.projectId,
       authority,
-    });
+    }));
+    if (signal?.aborted || read === GENERATION_CANCELLED) return null;
     // Shape only (presence + string-ness): the token is never interpreted here.
     if (!read || typeof read !== 'object' || !read.descriptor || typeof read.descriptor !== 'object'
         || typeof read.versionToken !== 'string' || read.versionToken.length === 0) {
@@ -268,196 +253,316 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
     return Object.freeze({presentation, failures});
   }
 
-  async function browseUntilInvalidated(subject, options, cancelled) {
-    // Images Project reads do not accept a cancellation signal. Keep their
-    // eventual failure terminally handled, but let generation invalidation
-    // release the presentation lane so replacement is never held hostage by
-    // an obsolete read.
-    const operation = browseWithToken(subject, options);
-    operation.catch(() => {});
-    return Promise.race([operation, cancelled]);
+  // Lower Project reads may never settle. Detach this wait on either outcome
+  // so a long-lived generation accumulates no reactions on its stop fence.
+  async function whileActive(signal, start) {
+    if (!signal) return start();
+    if (signal.aborted) return GENERATION_CANCELLED;
+    let abort;
+    const cancelled = new Promise(resolve => {
+      abort = () => resolve(GENERATION_CANCELLED);
+      signal.addEventListener('abort', abort, {once: true});
+    });
+    try {
+      return await Promise.race([start(), cancelled]);
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
   }
 
-  function stopPriorFollows() {
-    for (const follow of [...follows]) follow.stop();
+  function newGeneration() {
+    const controller = new AbortController();
+    return {signal: controller.signal, stop: () => controller.abort()};
   }
 
-  /**
-   * Replace the active Project fail-closed. Prior follows stop immediately;
-   * the old view is closed before the new authorized read. A failed read leaves
-   * no active Project and no stale Project view.
-   */
-  function open(subject, {authority = null, viewDescriptor = {kind: 'canvas', width: 64, height: 64}} = {}) {
-    const required = requireProjectSubject(subject);
-    stopPriorFollows();
-    const nextGeneration = beginGeneration();
-    const expectedGeneration = nextGeneration.generation;
-    activeSubject = null;
-    clearProjectToken(); // the old Project's token is unusable from this instant
+  async function closeProjectView() {
+    if (!projectViewOpen) return;
+    try {
+      await compositor.closeView(PROJECT_VIEW_ID);
+    } finally {
+      projectViewOpen = false;
+    }
+  }
 
-    return enqueue(async () => {
-      if (expectedGeneration !== generation) return null;
-      if (projectViewOpen) {
+  // Open, explicit refresh, edit reconciliation and live invalidations all
+  // pass through the same lane and the same post-presentation token check.
+  async function readAndPresent(current, subject, authority, viewDescriptor, operation) {
+    const {signal} = current;
+    if (signal.aborted) return null;
+    try {
+      const result = await browseWithToken(subject, {authority}, signal);
+      if (signal.aborted) return null;
+      const {presentation, failures, versionToken} = result;
+      const descriptor = toPresentationDescriptor(presentation);
+      if (viewDescriptor !== undefined) {
         try {
-          await compositor.closeView(PROJECT_VIEW_ID);
-        } finally {
-          projectViewOpen = false;
-        }
-      }
-      if (expectedGeneration !== generation) return null;
-      try {
-        const result = await browseUntilInvalidated(required, {authority}, nextGeneration.cancelled);
-        if (result === GENERATION_CANCELLED) return null;
-        const {presentation, failures, versionToken} = result;
-        if (expectedGeneration !== generation) return null;
-        const descriptor = toPresentationDescriptor(presentation);
-        await compositor.openView({
-          viewId: PROJECT_VIEW_ID,
-          viewDescriptor,
-          presentationDescriptor: descriptor,
-        });
-        if (expectedGeneration !== generation) {
-          await compositor.closeView(PROJECT_VIEW_ID);
-          return null;
+          await compositor.openView({viewId: PROJECT_VIEW_ID, viewDescriptor, presentationDescriptor: descriptor});
+        } catch (error) {
+          // A failed attach can leave a lost logical view.
+          if (compositor.viewStatus?.(PROJECT_VIEW_ID) != null) {
+            try { await compositor.closeView(PROJECT_VIEW_ID); } catch (cleanup) {
+              throw new AggregateError([error, cleanup], 'Project open and view cleanup failed', {cause: error});
+            }
+          }
+          throw error;
         }
         projectViewOpen = true;
-        activeSubject = required;
-        // Pair ONLY now: the Compositor admitted exactly this descriptor in
-        // this generation for this subject.
-        pairProjectToken({subject: required, presentationDescriptor: descriptor, generation: expectedGeneration, versionToken});
-        return Object.freeze({viewId: PROJECT_VIEW_ID, presentationDescriptor: descriptor, failures});
-      } catch (error) {
-        activeSubject = null;
-        clearProjectToken();
-        // Compositor.openView retains a lost logical view after an attach
-        // failure. Remove it so every replacement failure has one outcome.
-        if (!projectViewOpen && typeof compositor.viewStatus === 'function'
-            && compositor.viewStatus(PROJECT_VIEW_ID) !== null) {
-          await compositor.closeView(PROJECT_VIEW_ID).catch(() => {});
-        }
-        throw error;
-      }
-    });
-  }
-
-  function refreshInGeneration({
-    subject, authority, expectedGeneration, cancelled, isCancelled = () => false,
-  }) {
-    return enqueue(async () => {
-      if (isCancelled()
-          || expectedGeneration !== generation || !sameProjectSubject(activeSubject, subject)) return null;
-      try {
-        const result = await browseUntilInvalidated(subject, {authority}, cancelled);
-        if (result === GENERATION_CANCELLED || isCancelled()) return null;
-        const {presentation, failures, versionToken} = result;
-        if (expectedGeneration !== generation || !sameProjectSubject(activeSubject, subject)) return null;
-        const descriptor = toPresentationDescriptor(presentation);
-        await compositor.presentOn(PROJECT_VIEW_ID, descriptor);
-        if (expectedGeneration !== generation || !sameProjectSubject(activeSubject, subject)) {
-          // Presented, but the generation/subject moved underneath: what is on
-          // screen is not a state any write may build on.
-          clearProjectToken();
+        if (signal.aborted) {
+          await closeProjectView();
           return null;
         }
-        // A refresh replaces descriptor AND token together, after presentOn.
-        pairProjectToken({subject, presentationDescriptor: descriptor, generation: expectedGeneration, versionToken});
-        return Object.freeze({viewId: PROJECT_VIEW_ID, presentationDescriptor: descriptor, failures});
-      } catch (error) {
-        // Fail closed: after a failed/denied/unavailable reread the old descriptor
-        // may still be displayed, but no write may build on its token.
-        if (expectedGeneration === generation && sameProjectSubject(activeSubject, subject)) clearProjectToken();
-        throw error;
+        activeSubject = subject;
+      } else {
+        await compositor.presentOn(PROJECT_VIEW_ID, descriptor);
+        if (signal.aborted) return null;
       }
-    });
+      pairProjectToken({subject, presentationDescriptor: descriptor, generation: current, versionToken});
+      return Object.freeze({viewId: PROJECT_VIEW_ID, presentationDescriptor: descriptor, failures});
+    } catch (error) {
+      if (generation === current) clearProjectToken();
+      current.fail?.(error, operation);
+      throw error;
+    }
   }
 
   function refresh({authority = null} = {}) {
     const subject = activeSubject;
     if (!subject) throw new TypeError('refresh requires an active Project');
-    return refreshInGeneration({
-      subject,
-      authority,
-      expectedGeneration: generation,
-      cancelled: generationCancellation.promise,
+    // A stopped live view may be recovered by an explicit authorized reread.
+    if (generation.signal.aborted) generation = newGeneration();
+    const current = generation;
+    return enqueue(() => readAndPresent(current, subject, authority));
+  }
+
+  function validateLive(live) {
+    if (typeof live?.openObservation !== 'function') {
+      throw new TypeError('Live Project open requires a bound openObservation');
+    }
+    if (typeof live.signal?.aborted !== 'boolean'
+        || typeof live.signal.addEventListener !== 'function'
+        || typeof live.signal.removeEventListener !== 'function') {
+      throw new TypeError('Live Project open requires an AbortSignal');
+    }
+    for (const callback of [live.onUpdate, live.onError]) {
+      if (callback !== undefined && typeof callback !== 'function') {
+        throw new TypeError('Live Project callbacks must be functions');
+      }
+    }
+  }
+
+  // Physical lease retirements can outlive a generation (including a late
+  // handoff from an opener). Replacement and close join them independently
+  // of the cancellable read lane. Each retired generation owns its errors.
+  const retirements = new Set();
+  const retirementWaiters = new Set();
+
+  function waitForRetirements(signal) {
+    if (retirements.size === 0 || signal?.aborted) return Promise.resolve([]);
+    const pending = new Set(retirements);
+    const errors = [];
+    return new Promise(resolve => {
+      function finish() {
+        retirementWaiters.delete(settled);
+        signal?.removeEventListener('abort', finish);
+        resolve(errors);
+      }
+      function settled(receipt, failure) {
+        if (!pending.delete(receipt)) return;
+        if (failure) errors.push(failure.error);
+        if (pending.size === 0) finish();
+      }
+      retirementWaiters.add(settled);
+      signal?.addEventListener('abort', finish, {once: true});
     });
   }
 
-  function follow({authority = null, observationBlockId, afterCursor, intervalMs, onUpdate, onError} = {}) {
-    if (typeof adapter.observe !== 'function') throw new TypeError('Project observation is unavailable');
-    const subject = activeSubject;
-    if (!subject) throw new TypeError('follow requires an active Project');
-    const expectedGeneration = generation;
-    const generationCancelled = generationCancellation.promise;
-    const controller = new AbortController();
-    let settleAbort;
-    const aborted = new Promise((resolve) => { settleAbort = resolve; });
-    const handle = {
-      stop() {
-        if (!controller.signal.aborted) {
-          controller.abort();
-          settleAbort({aborted: true});
-        }
-      },
-      signal: controller.signal,
-      done: null,
-    };
+  function open(subject, {authority = null, viewDescriptor = {kind: 'canvas', width: 64, height: 64}, live} = {}) {
+    const required = requireProjectSubject(subject);
+    if (live !== undefined) validateLive(live);
+    const previous = generation;
+    previous?.reserveRetirement?.();
+    activeSubject = null;
+    clearProjectToken();
+    closure = null;
+    const current = generation = newGeneration();
 
-    const worker = (async () => {
-      try {
-        const changes = adapter.observe(subject.imageId, {
-          authority,
-          blockId: observationBlockId,
-          afterCursor,
-          signal: controller.signal,
-          intervalMs,
-        });
-        for await (const change of changes) {
-          if (controller.signal.aborted || expectedGeneration !== generation) break;
-          // Images Project reads are not cancellable. Race the operation with
-          // follow and generation cancellation so the lane and `done` settle
-          // promptly; the read remains terminally handled and cannot present
-          // after this follow is stopped.
-          const refreshCancelled = Promise.race([
-            generationCancelled,
-            aborted.then(() => GENERATION_CANCELLED),
-          ]);
-          const operation = refreshInGeneration({
-            subject,
-            authority,
-            expectedGeneration,
-            cancelled: refreshCancelled,
-            isCancelled: () => controller.signal.aborted,
-          });
-          operation.catch(() => {});
-          const result = await Promise.race([operation, aborted]);
-          if (controller.signal.aborted || expectedGeneration !== generation || result?.aborted) break;
-          if (result && onUpdate) await onUpdate(result.presentationDescriptor, change);
-        }
-      } catch (error) {
-        if (controller.signal.aborted || expectedGeneration !== generation || error?.name === 'AbortError') return;
-        if (onError) {
-          await onError(error);
-          return;
-        }
+    function openInLane(acquire, operation) {
+      return enqueue(async () => {
+        await closeProjectView();
+        await waitForRetirements(current.signal);
+        if (acquire) await whileActive(current.signal, acquire);
+        return readAndPresent(current, required, authority, viewDescriptor, operation);
+      });
+    }
+    // Publish the replacement and enqueue its work before retiring the old
+    // lease. An abort listener or lease.stop may synchronously open or close.
+    const result = live === undefined ? openInLane() : observeGeneration(current, required, authority, live, openInLane);
+    previous?.stop();
+    return result;
+  }
+
+  function observeGeneration(current, subject, authority, live, openInLane) {
+    const {signal} = current;
+    const abort = current.stop;
+    let opening, lease, retirement, settleRetirement, admittedLane;
+    const leaseReceipt = Symbol('Project lease completion');
+    const retirementFailures = [];
+    let operation = Symbol('Project initial presentation');
+    let failure, reporting;
+
+    function fail(error, source) {
+      if (signal.aborted) return;
+      failure = {error, source};
+      stop();
+      // Report even while the Compositor is draining a previously admitted
+      // presentation. The stable done receipt owns the reporting outcome.
+      reporting = Promise.resolve().then(() => live.onError?.(error));
+      reporting.catch(() => {});
+    }
+    current.fail = fail;
+
+    function acquire() {
+      opening = Promise.resolve().then(async () => {
+        if (signal.aborted) return;
+        lease = await live.openObservation({imageId: subject.imageId, signal});
+        // Monitor the lease immediately, including while any read is held.
+        lease.done.then(
+          () => fail(new ProjectPresentationError('Project observation ended unexpectedly')),
+          error => fail(error, leaseReceipt),
+        );
+      });
+      return opening;
+    }
+
+    async function retire() {
+      if (!lease && opening) await opening.catch(() => {});
+      if (!lease) return;
+      try { lease.stop(); } catch (error) {
+        retirementFailures.push({source: 'lease.stop', error});
+      }
+      try { await lease.done; } catch (error) {
+        retirementFailures.push({source: leaseReceipt, error});
+      }
+      const errors = retirementFailures.map(failure => failure.error);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'Project lease stop and receipt failed', {cause: errors[0]});
+    }
+
+    function reserveRetirement() {
+      if (retirement) return;
+      admittedLane = lane;
+      retirement = new Promise(resolve => { settleRetirement = resolve; });
+      retirements.add(retirement);
+      function settled(failure) {
+        retirements.delete(retirement);
+        for (const waiter of retirementWaiters) waiter(retirement, failure);
+      }
+      retirement.then(() => settled(), error => settled({error}));
+    }
+    function stop() {
+      if (signal.aborted) return;
+      // The reservation must be visible to any open/close invoked by abort
+      // or lease.stop. Its one observer serves detachable successor waits.
+      reserveRetirement();
+      if (generation === current) clearProjectToken();
+      live.signal.removeEventListener('abort', stop);
+      abort();
+      settleRetirement(retire());
+    }
+    current.reserveRetirement = reserveRetirement;
+    current.stop = stop;
+    const initial = openInLane(acquire, operation);
+    if (live.signal.aborted) stop();
+    else live.signal.addEventListener('abort', stop, {once: true});
+
+    const ready = whileActive(signal, () => initial).then(result => {
+      if (signal.aborted) {
+        if (failure) throw failure.error;
+        const error = new Error('Project opening stopped');
+        error.name = 'AbortError';
         throw error;
       }
-    })();
+      return result;
+    });
+    ready.catch(() => {});
 
-    // `done` is a lifecycle acknowledgement, so it settles at abort even when
-    // the underlying Images operation cannot itself be cancelled. `worker` has
-    // handlers attached by this race and its own catch path, preventing a late
-    // rejection from becoming unhandled.
-    handle.done = Promise.race([worker, aborted.then(() => undefined)])
-      .finally(() => follows.delete(handle));
-    follows.add(handle);
-    return Object.freeze(handle);
+    async function consume() {
+      await initial;
+      if (signal.aborted) return;
+      const iterator = lease.changes[Symbol.asyncIterator]();
+      while (!signal.aborted) {
+        let item;
+        try { item = await whileActive(signal, () => iterator.next()); } catch (error) {
+          // A terminal lease also wakes its waiting iterator. The monitored
+          // receipt owns the lease failure, including when a next() was pending.
+          if (failure?.source === leaseReceipt) return;
+          throw error;
+        }
+        if (signal.aborted) return;
+        if (item.done) throw new ProjectPresentationError('Project observation ended unexpectedly');
+        // ProjectDescriptor exposes no backing member identities. Every
+        // visible change requires a fresh authorized read of the Project.
+        operation = Symbol('Project update presentation');
+        const result = await enqueue(() => readAndPresent(current, subject, authority, undefined, operation));
+        if (signal.aborted) return;
+        if (live.onUpdate) await whileActive(signal, () => live.onUpdate(result.presentationDescriptor, item.value));
+      }
+    }
+
+    async function run() {
+      const errors = [];
+      try {
+        await consume();
+      } catch (error) {
+        if (!signal.aborted) fail(error, operation);
+        else if (failure?.source !== operation) errors.push(error);
+      }
+      stop();
+      if (failure) {
+        errors.unshift(failure.error);
+        try { await reporting; } catch (error) { errors.push(error); }
+      }
+      try { await retirement; } catch {
+        for (const retired of retirementFailures) {
+          if (retired.source !== failure?.source) errors.push(retired.error);
+        }
+      }
+      await admittedLane;
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'Project observation and retirement failed', {cause: errors[0]});
+    }
+
+    const done = run();
+    done.catch(() => {});
+    return Object.freeze({ready, stop, done});
+  }
+
+  function close() {
+    if (closure) return closure;
+    // Publish one close receipt before synchronous retirement callbacks run.
+    const previous = generation;
+    previous?.reserveRetirement?.();
+    generation = null;
+    activeSubject = null;
+    clearProjectToken();
+    const retirementsDone = waitForRetirements();
+    const closing = enqueue(closeProjectView);
+    const result = closure = (async () => {
+      const errors = [];
+      try { await closing; } catch (error) { errors.push(error); }
+      errors.push(...await retirementsDone);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'Project view and lease closure failed', {cause: errors[0]});
+    })();
+    previous?.stop();
+    return result;
   }
 
   return Object.freeze({
     browse,
     open,
     refresh,
-    follow,
+    close,
     resolveItem: resolveProjectMemberTarget,
     resolveField: resolveProjectField,
     tokenFor,
