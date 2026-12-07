@@ -97,4 +97,3 @@ pub fn close(app: &mut Viewer) {
     app.join_stopped().unwrap();
     app.window().destroy();
 }
-

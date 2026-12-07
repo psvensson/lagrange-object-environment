@@ -958,6 +958,14 @@ function createImageClientAdapter(client) {
     return Object.freeze({
       writableSlots: Object.freeze([mapped.slot]),
       accepts,
+      // A server-side typed edit must tie its record-type check to the caller's
+      // displayed version. Check authority and validate scope with Images before
+      // reporting that difference. No mutation is dispatched with a future token.
+      rejectMismatchedVersion({objectId, versionToken, authority}) {
+        authorityService.require(authority, {operation: client.OBJECT_WRITE_OPERATION, resource: objectResource(imageId, objectId)});
+        client.parseObjectVersionToken(versionToken, imageId, objectId);
+        throw new client.ObjectMutationConflictError(imageId, objectId);
+      },
       async mutate({subject, field, text, versionToken, authority}) {
         if (!accepts(subject, field)) throw new TypeError('text-slot mutation subject or field does not match its binding');
         if (typeof text !== 'string') throw new TypeError('text-slot mutation requires string text');

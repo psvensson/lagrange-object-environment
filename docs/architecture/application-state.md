@@ -12,7 +12,7 @@ sufficient public operation. This is a declared scalar edit, not an authorized
 Smalltalk message send. It does not establish a way to invoke arbitrary domain
 setters, mutate dictionaries, or bypass validation in other applications.
 
-The trusted test installation uses Images' public `instanceVariableBindings`
+The shared YAXO installer in `examples/native-cluster/yaxo-application.js` verifies the canonical export and import scope before accessing the runtime. It accepts a caller-created image and returns the objects produced by the parser. The installation uses Images' public `instanceVariableBindings`
 helper to obtain the slot ID from the importer-returned class. Images installs
 the callable interface and binding. Neither user navigation nor the renderer
 knows this provisioning path, and no slot ID is inferred from its spelling.

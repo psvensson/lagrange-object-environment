@@ -269,8 +269,8 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
                 assert_eq!(query(&rt, &actor, "nativeStyle.retire().then(()=>true)"), true);
             } else { owner.retire_styles(); }
             assert_eq!(query(&rt, &actor, "held"), "closed");
-            assert_eq!(query(&rt, &actor, r#"nativeStyle.setResolvedTokens(stock).then(() => null, error =>
-                [styleClosed(error), styleClosed(Object.assign(new Error(error.message), {name:error.name, code:error.code}))])"#),
+            assert_eq!(query(&rt, &actor, r#"(nativeStyle.setResolvedTokens(stock).then(() => null, error =>
+                [styleClosed(error), styleClosed(Object.assign(new Error(error.message), {name:error.name, code:error.code}))]))"#),
                 json!([true, false]));
             assert_eq!(query(&rt, &actor, "nativeStyle.setResolvedTokens(stock).then(()=>'wrong', e=>e.code)"), "closed");
             owner.pump();
