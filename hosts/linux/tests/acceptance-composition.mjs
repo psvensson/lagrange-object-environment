@@ -38,7 +38,7 @@ import {createCommandDispatcher} from './command-dispatcher.js';
 import {createPresentationRegistry} from './presentation-registry.js';
 import {createObjectInspectorProvider, createUnavailableRefProvider, createUnauthorizedRefProvider} from './object-presentation-providers.js';
 import {createSelectionModel} from './selection-model.js';
-import {observeChanges} from './image-observation.js';
+import {createSharedObservationFeed} from './image-observation.js';
 
 // --- guest-local referencesOfValue -------------------------------------------
 // The fake's slots contain only leaves and direct refs ({kind:'ref', objectId}).
@@ -65,20 +65,11 @@ function createGuestImagesAdapter(port) {
     port.readObject(objectId, {imageId, authority, blockId});
   api.mutateObject = async ({imageId, objectId, value, authority = null, blockId, versionToken = null} = {}) =>
     port.mutateObject(objectId, value, versionToken, {imageId, authority, blockId});
-  // observe composes the REAL observeChanges over the port's observePull lane.
-  // The poll closure counts completed successful pulls (the live-follow
-  // anchor-sync seam: the fake's
-  // live-follow-from-high-water has NO backlog, so the test must wait for >=1
-  // poll before any external mutation).
-  api.observe = (imageId, {authority = null, blockId, afterCursor, signal, intervalMs} = {}) =>
-    observeChanges({
-      poll: async (cursor) => {
-        const result = await port.observePull(cursor, {imageId, authority, blockId});
-        globalThis.__obsPollCount = (globalThis.__obsPollCount ?? 0) + 1;
-        return result;
-      },
-      afterCursor, signal, intervalMs,
-    });
+  api.openObservation = ({imageId, authority, blockId, signal}) => {
+    const feed = createSharedObservationFeed({intervalMs: 10,
+      poll: cursor => port.observePull(cursor, {imageId, authority, blockId})});
+    return feed.open({signal});
+  };
   // The SINGLE owner of the writable-slot set the SemanticUi projector uses.
   api.writableSlots = Object.freeze(['probe-title']);
   // dispatch composes the REAL createCommandDispatcher over a guest image seam
@@ -285,33 +276,28 @@ export function setup({imageId, blockIds, seededObjectIds}) {
     };
   };
 
-  session.obsPollCount = () => globalThis.__obsPollCount ?? 0;
-
-  session.follow = () => {
-    const observeForFollow = (id, opts) => {
-      const lane = adapter.observe(id, opts);
-      session.followLaneIsAsyncIterable = Boolean(
-        lane && typeof lane[Symbol.asyncIterator] === 'function',
-      );
-      if (!session.followLaneIsAsyncIterable) {
-        throw new TypeError('follow observation lane must be an async iterable');
-      }
-      return lane;
-    };
+  session.follow = async () => {
+    let anchored = false;
     session.followHandle = shell.followSelected({
-      observe: observeForFollow,
-      imageId, authority: inertAuthority,
-      observationBlockId: blockIds.observation, readBlockId: blockIds.read,
+      async openObservation(opts) {
+        const lease = await adapter.openObservation({...opts, authority: inertAuthority, blockId: blockIds.observation});
+        anchored = lease.cursor.length > 0;
+        return lease;
+      },
+      imageId, authority: inertAuthority, readBlockId: blockIds.read,
       onUpdate: () => { session.obsEvents += 1; },
       onError: () => { session.obsError = (session.obsError ?? 0) + 1; },
       onDeferred: () => { session.onDeferredCount += 1; },
     });
-    return {
-      following: Boolean(session.followHandle),
-      asyncIterable: session.followLaneIsAsyncIterable === true,
-    };
+    await session.followHandle.ready;
+    return {following: true, anchored};
   };
-  session.unfollow = () => { if (session.followHandle) { session.followHandle.stop(); session.followHandle = null; } return true; };
+  session.unfollow = async () => {
+    const follow = session.followHandle;
+    session.followHandle = null;
+    await follow?.stop();
+    return true;
+  };
 
   // --- olm held-Command seams ---
   session.armHold = () => {
@@ -419,9 +405,12 @@ export function setup({imageId, blockIds, seededObjectIds}) {
   };
 
   session.teardown = async () => {
-    session.unfollow();
-    session.unsubscribeIntents?.();
-    await compositor.destroy();
+    try {
+      await session.unfollow();
+    } finally {
+      session.unsubscribeIntents?.();
+      await compositor.destroy();
+    }
     return {destroyed: true};
   };
 
