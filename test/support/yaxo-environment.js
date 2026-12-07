@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {
+  installYaxoApplication, manifestBytes, verifyYaxoSource as verifySource, YAXO_MUTATION_BLOCK as MUTATION,
+} from '../../examples/native-cluster/yaxo-application.js';
 import {createImageClientAdapter} from '../../src/image-client-adapter.js';
 import {createCompositor} from '../../src/compositor.js';
 import {createEnvironmentShell} from '../../src/environment-shell.js';
@@ -16,20 +17,6 @@ import {createObjectInspectorProvider, createUnavailableRefProvider, createUnaut
 import {createProjectBrowser, createProjectSubject, createProjectPresentationProvider}
   from '../../src/project-browser.js';
 
-// E4 real application pressure. These are SOURCE inputs from Cuis, not a saved
-// application graph: Images imports and executes the real parser on every run.
-// Native GTK proves generic inspector activation separately; this file does not
-// claim portable import/compilation or a native-host YAXO execution capability.
-const fixture = new URL('../fixtures/yaxo/', import.meta.url);
-const provenance = JSON.parse(await readFile(new URL('provenance.json', fixture), 'utf8'));
-const manifestBytes = await readFile(new URL('manifest.json', fixture));
-const scopeBytes = await readFile(new URL('scope.json', fixture));
-const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
-function verifySource(bytes = manifestBytes) {
-  assert.equal(digest(bytes), provenance.output.sha256, 'canonical Cuis export byte identity');
-  assert.equal(digest(scopeBytes), provenance.output.scopeSha256, 'exact M4 import scope');
-}
-
 const runtimeUrl = process.env.LAGRANGE_IMAGES_URL
   ?? new URL('../../../lagrange-images/src/runtime.js', import.meta.url).href;
 let api;
@@ -40,9 +27,7 @@ const IMAGE = 'environment-yaxo';
 const PROJECT = 'yaxo-application';
 const MEMBER = 'application/root';
 const READ = 'e4-read-block';
-const MUTATION = 'yaxo-text-mutation';
 const EDIT = 'edit-object-text';
-const XML = '<note lang="en"><to>Tove</to></note>';
 
 async function stage(name, work) {
   const start = performance.now();
@@ -57,62 +42,15 @@ async function stage(name, work) {
 
 async function prepare(runtime, {editing = false} = {}) {
   verifySource();
-  assert.deepEqual(runtime.toolchainProviders.list(), []);
-  assert.deepEqual(runtime.foreignRuntimeProviders.list(), []);
   await runtime.images.createImage({id: IMAGE});
-  await stage('standard image', () => api.installSymmetricSmalltalkStandardImage({
-    images: runtime.images, compilation: runtime.compilation, imageId: IMAGE, lane: 'wasm',
-  }));
-  const imported = await stage('native YAXO import', () => api.importCuisNativePackage({
-    images: runtime.images, compilation: runtime.compilation, imageId: IMAGE,
-    manifest: JSON.parse(manifestBytes), scope: JSON.parse(scopeBytes),
-  }));
-  const classRef = (name) => imported.classes.find(
-    ({identity}) => identity === 'cuis-class/YAXO/' + name).classRef;
-  if (editing) {
-    const setter = JSON.parse(manifestBytes).methods.find(({identity}) =>
-      identity === 'cuis-method/YAXO/XMLStringNode/instance/string:');
-    assert.equal(setter.source, 'string: aString\n\tstring _ aString',
-      'this declared scalar edit is equivalent only to the pinned pure setter');
-    const bindings = await api.instanceVariableBindings({images: runtime.images,
-      imageId: IMAGE, classRef: classRef('XMLStringNode')});
-    assert.equal(typeof bindings.string, 'string');
-    await api.installCallableInterfaceV2({images: runtime.images, imageId: IMAGE,
-      interfaceId: MUTATION + '-interface', functionName: 'edit-text',
-      parameters: ['string', 'string', 'text-edit'], result: 'string',
-      types: {'text-edit': {kind: 'record', fields: [{name: 'content', type: 'string'}]}},
-    });
-    await api.installImageMutationBinding({images: runtime.images, imageId: IMAGE,
-      callableInterface: api.objectRef(IMAGE, MUTATION + '-interface'),
-      fields: [{name: 'content', slot: bindings.string}],
-      bindingId: MUTATION + '-binding', blockId: MUTATION});
-  }
-  const send = async (receiver, selector, args = []) =>
-    runtime.executor.execute(await runtime.invocations.sendMessage({
-      languageId: 'symmetric-smalltalk', receiver, message: api.textValue(selector), arguments: args,
-    }, {dispatchImage: IMAGE}));
-  await stage('tokenizer initialization', () => send(classRef('XMLTokenizer'), 'initialize'));
-  const stream = await send(api.textValue(XML), 'readStream');
-  const document = await stage('native parse', () => send(classRef('XMLDOMParser'), 'parseDocumentFrom:', [stream]));
+  const application = await installYaxoApplication({api, runtime, imageId: IMAGE, editing, stage});
   await api.createProject({images: runtime.images, imageId: IMAGE, projectId: PROJECT, name: 'YAXO'});
   await api.addProjectMember({
     images: runtime.images, imageId: IMAGE, projectId: PROJECT,
-    key: MEMBER, role: 'application-root', target: document,
+    key: MEMBER, role: 'application-root', target: application.document,
   });
 
-  // Independent native package protocol oracle. These refs are for assertions
-  // only; the navigation harness below receives just the Project locator.
-  const documentElements = await send(document, 'elements');
-  const root = await send(documentElements, 'first');
-  const child = await send(await send(root, 'elements'), 'first');
-  const text = await send(await send(child, 'contents'), 'first');
-  for (const [ref, name] of [[document, 'XMLDocument'], [root, 'XMLElement'],
-    [child, 'XMLElement'], [text, 'XMLStringNode']]) {
-    assert.equal((await api.readBehavior(runtime.images, await send(ref, 'class'))).name.value, name);
-  }
-  assert.deepEqual(await send(text, 'string'), api.textValue('Tove'));
-  assert.deepEqual(await send(root, 'attributeAt:', [api.textValue('lang')]), api.textValue('en'));
-  return {document, documentElements, root, child, text};
+  return application;
 }
 
 async function openEnvironment(runtime, {

@@ -14,6 +14,19 @@ test('E4 consumes pinned real source input, and a changed export is refused', ()
   assert.deepEqual(manifest.packages, [{name: 'YAXO', requires: []}]);
 });
 
+test('YAXO refuses changed source or scope before any runtime operation', async () => {
+  const {installYaxoApplication, scopeBytes} = await import('../examples/native-cluster/yaxo-application.js');
+  const corrupt = bytes => {
+    const changed = Buffer.from(bytes);
+    changed[changed.length - 1] ^= 1;
+    return changed;
+  };
+  const runtime = new Proxy({}, {get() { throw new Error('unexpected runtime access'); }});
+  await assert.rejects(installYaxoApplication({runtime, sourceManifest: corrupt(manifestBytes)}),
+    /canonical Cuis export byte identity/);
+  await assert.rejects(installYaxoApplication({runtime, sourceScope: corrupt(scopeBytes)}), /exact M4 import scope/);
+});
+
 test('E4 real application lane is required in CI', () => {
   if (process.env.LAGRANGE_IMAGES_REQUIRED === '1') assert.ifError(loadError);
 });
