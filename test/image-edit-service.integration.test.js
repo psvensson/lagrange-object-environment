@@ -164,7 +164,7 @@ test('closed requests, small authority surface, readable same-slot twin and prin
 });
 
 test('only an admitted mutation conflict crosses as a conflict; provider failures have fixed envelopes', enabled, async (t) => {
-  let failPrincipal = true;
+  let failPrincipal = false, invocations = 0;
   const f = await serving(t, (f) => ({
     principalForAuthority(authority) {
       if (failPrincipal) throw Object.assign(new Error('private principal failure'), {name: 'ObjectMutationConflictError'});
@@ -172,13 +172,17 @@ test('only an admitted mutation conflict crosses as a conflict; provider failure
     },
     adapter: {...f.adapter, async bindTextSlotMutation(args) {
       const admitted = await f.adapter.bindTextSlotMutation(args);
-      return {...admitted, mutate() { throw new Error('private executor failure'); }};
+      return {...admitted, mutate() { invocations++; throw new Error('private executor failure'); }};
     }},
   }));
-  const input = request('edit-text-slot', {...edit('held'), expectedPrincipal: 'alice'});
+  const client = f.connect('alice');
+  await client.openSession();
+  const {record} = await client.readObject(target);
+  const input = request('edit-text-slot', {...edit(record.versionToken), expectedPrincipal: 'alice'});
   const before = await f.history();
   for (failPrincipal of [true, false]) {
     assert.deepEqual(await f.call(input), {status: 502, body: errorBody('FAILED')});
+    assert.equal(invocations, failPrincipal ? 0 : 1);
   }
   assert.deepEqual(await f.history(), before);
 });
