@@ -470,7 +470,7 @@ fn live_guest_races(rt: &tokio::runtime::Runtime) {
     use rquickjs::{prelude::Async, Function};
     use std::{cell::RefCell, rc::Rc};
     for mode in ["create-error", "attach-clean", "attach-error", "compensate-error",
-        "present-clean", "present-error", "gesture", "member"] {
+        "present-clean", "present-error", "project-error", "gesture", "member"] {
         let fixture = Fixture::new();
         let data = fixture.data.clone();
         let transport = ImageReadTransport::new(&fixture.origin, TOKEN, None, Duration::from_secs(2),
