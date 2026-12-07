@@ -878,6 +878,38 @@ test('selected follow preserves the realized inspector only for an exact authori
   await assert.rejects(follow.done, /data-representable/);
 });
 
+for (const phase of ['initial workspace', 'selected read']) {
+  test(`an admitted ${phase} retains the value actually rendered when provider data changes during attach`, bounded, async t => {
+    const h = harness(t);
+    const target = h.put(ref('text'));
+    const field = {kind: 'text', value: 'A'};
+    h.readWith(() => ({slots: {title: field}, indexed: [], versionToken: 'same'}));
+    if (phase === 'selected read') await h.shell.openWorkspace(target);
+    const events = feed(), update = h.gate(), entered = h.gate(), release = h.gate();
+    const follow = h.follow({openObservation: events.openObservation, onUpdate: update.resolve});
+    await follow.ready;
+    let rendered;
+    h.attachWith(async (_handle, descriptor) => {
+      if (descriptor.kind === (phase === 'initial workspace' ? 'navigator' : 'inspector')) {
+        entered.resolve();
+        await release.promise;
+      }
+      if (descriptor.kind === 'inspector') rendered = descriptor.parameters.fields.title.value;
+    });
+    h.selectionModel.select(target);
+    const presenting = phase === 'initial workspace' ? h.shell.openWorkspace(target) : h.shell.selectObject(target);
+    await entered.promise;
+    field.value = 'B';
+    release.resolve();
+    await presenting;
+    field.value = 'A';
+    const current = h.descriptor();
+    assert.equal(rendered, 'A', 'the renderer already consumed the authorized snapshot before the echo');
+    events.push({objectId: 'text'});
+    assert.equal(await update.promise, current);
+  });
+}
+
 test('selected follow anchors before its startup reread and replays a concurrent matching change on the same visit', bounded, async t => {
   const h = harness(t);
   const a = h.put(ref('a'), 'before', 'v1');

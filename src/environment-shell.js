@@ -196,6 +196,13 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     if (descriptor.kind !== 'inspector' || typeof token !== 'string' || !token) return null;
     return JSON.stringify(assertDataRepresentable(descriptor, 'presentationDescriptor'));
   }
+  function prepareInspector(presentation, result) {
+    const context = {...(presentation.context ?? {}), writable: result.writableSlots ?? writable};
+    const input = toDescriptor({...presentation, context});
+    const token = result.versionToken ?? null;
+    const data = inspectorData(input, token);
+    return {descriptor: data === null ? input : JSON.parse(data), token, data};
+  }
   function stillShowsData(receipt, token) {
     try { return inspectorData(receipt.descriptor, token) === receipt.data; }
     catch { return false; } // a mutated, invalid old descriptor must be replaced
@@ -308,10 +315,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       if (signal && (presentation.subject?.objectId !== ref.objectId || presentation.subject.imageId !== ref.imageId)) {
         throw new Error('Selected observation reread returned a different subject');
       }
-      const context = {...(presentation.context ?? {}), writable: result.writableSlots ?? writable};
-      const descriptor = toDescriptor({...presentation, context});
-      const token = result.versionToken ?? null;
-      const data = inspectorData(descriptor, token);
+      const {descriptor, token, data} = prepareInspector(presentation, result);
       if (echoReceipt && live && echoReceipt === currentPresentation && echoReceipt === inspectorTokenReceipt
           && data !== null && token === inspectorVersionToken && data === echoReceipt.data
           && stillShowsData(echoReceipt, token)) {
@@ -354,16 +358,13 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       try {
         const result = await navigator.navigate(ref, {authority, readBlockId});
         const rootPresentation = result.presentations[0];
+        const {descriptor, token, data} = prepareInspector(rootPresentation, result);
         clearInspectorToken();
         await compositor.openView({
           viewId: NAVIGATOR_VIEW_ID,
           viewDescriptor: descriptorFor(NAVIGATOR_VIEW_ID),
           presentationDescriptor: toDescriptor(rootPresentation, {kind: 'navigator'}),
         });
-        const context = {...(rootPresentation.context ?? {}), writable: result.writableSlots ?? writable};
-        const descriptor = toDescriptor({...rootPresentation, context});
-        const token = result.versionToken ?? null;
-        const data = inspectorData(descriptor, token);
         await compositor.openView({
           viewId: INSPECTOR_VIEW_ID,
           viewDescriptor: descriptorFor(INSPECTOR_VIEW_ID),
