@@ -109,15 +109,29 @@ enum Command {
     Forward,
     Activate(RealizedIntent),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputState {
+    Starting,
+    Ready,
+    RecoverableFailure,
+}
 struct InputQueue {
     commands: VecDeque<Command>,
     closing: bool,
-    intents_enabled: bool,
+    state: InputState,
     dropped: usize,
 }
 impl InputQueue {
+    fn failed(&mut self) {
+        if self.state != InputState::RecoverableFailure {
+            self.commands.clear();
+        }
+        // Once failure is visible, only explicit Refresh requests can enter.
+        // Another status receipt must not erase a user's pending recovery.
+        self.state = InputState::RecoverableFailure;
+    }
     fn push(&mut self, command: Command) -> bool {
-        if self.closing || (!matches!(&command, Command::Refresh) && !self.intents_enabled) {
+        if self.closing || (!matches!(&command, Command::Refresh) && self.state != InputState::Ready) {
             return false;
         }
         if self.commands.len() == QUEUE_LIMIT {
@@ -225,7 +239,7 @@ impl Viewer {
         let queue = Rc::new(RefCell::new(InputQueue {
             commands: VecDeque::new(),
             closing: false,
-            intents_enabled: false,
+            state: InputState::Starting,
             dropped: 0,
         }));
         let input = queue.clone();
@@ -450,7 +464,7 @@ impl Viewer {
                 }
                 self.handles = Some(handles);
                 self.ready = true;
-                self.queue.borrow_mut().intents_enabled = true;
+                self.queue.borrow_mut().state = InputState::Ready;
                 self.back.set_sensitive(!self.busy && navigation.can_back);
                 self.forward.set_sensitive(!self.busy && navigation.can_forward);
                 self.location.set_text(&navigation.current.map_or_else(
@@ -467,11 +481,7 @@ impl Viewer {
                 self.back.set_sensitive(false);
                 self.forward.set_sensitive(false);
                 self.location.set_text("");
-                {
-                    let mut input = self.queue.borrow_mut();
-                    input.commands.clear();
-                    input.intents_enabled = false;
-                }
+                self.queue.borrow_mut().failed();
                 self.project.set_sensitive(false);
                 self.inspector.set_sensitive(false);
                 self.status.set_text(match failure {
@@ -585,7 +595,33 @@ impl Drop for Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::OperationResult;
+    use super::{Command, InputQueue, InputState, OperationResult};
+
+    #[test]
+    fn only_a_refresh_admitted_after_failure_survives_a_repeated_failure() {
+        let mut input = InputQueue {
+            commands: Default::default(), closing: false, state: InputState::Starting, dropped: 0,
+        };
+        assert!(input.push(Command::Refresh));
+        input.failed();
+        assert!(input.commands.is_empty());
+        assert!(!input.push(Command::Back));
+        assert!(input.push(Command::Refresh));
+        input.failed();
+        assert!(matches!(input.commands.pop_front(), Some(Command::Refresh)));
+        assert!(input.commands.is_empty());
+
+        input.state = InputState::Ready;
+        assert!(input.push(Command::Forward));
+        assert!(input.push(Command::Refresh));
+        input.failed();
+        assert!(input.commands.is_empty(), "a new failure fences the previous healthy queue");
+        input.failed();
+        assert!(input.commands.is_empty(), "repeated failure never synthesizes recovery");
+        input.closing = true;
+        assert!(!input.push(Command::Refresh));
+    }
+
     use serde_json::{json, Value};
 
     #[test]

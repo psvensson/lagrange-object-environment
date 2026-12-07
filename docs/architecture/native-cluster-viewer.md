@@ -29,6 +29,11 @@ the edited object and click Refresh for a fresh authorized read before choosing
 whether to submit another edit. Navigation and passive updates keep the write
 blocked.
 
+When a read or Theme failure first disables a pane, the GTK host discards pending
+commands from the previous state. A subsequent status update reporting failure
+preserves a Refresh the user requested after seeing that failure. Closing the
+viewer retires pending commands.
+
 ## Process locale and diagnosis
 
 The executable's synchronous `main` owns process-locale initialization before
