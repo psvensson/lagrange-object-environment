@@ -1,7 +1,8 @@
 # 0017 — A remote read service composes existing authorized Images operations
 
 Status: accepted (Bead 6g7), amended by top.4 Slice A for explicit authenticated
-session and observation transport, and by B1 for bound Theme lease acquisition.
+session and observation transport, by B1 for bound Theme lease acquisition, and
+by B3 for the selected-object consumer.
 
 ## Context
 
@@ -103,6 +104,8 @@ host passes the authenticated adapter's opener directly. The resolver acquires
 before the first Theme read, then uses the lease for metadata invalidation.
 A live Project generation uses this same bound port before its first Project read.
 ProjectBrowser rereads the canonical Project under its separately supplied read context.
+EnvironmentShell uses the same bound port for the selected object. Each matching
+change triggers an inspector reread under its separately supplied read context.
 
 The connection permits one observation dispatch at a time in addition to its
 ordinary pending-request bound. That slot remains held until the actual transport

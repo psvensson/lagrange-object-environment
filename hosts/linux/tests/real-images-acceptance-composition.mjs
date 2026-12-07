@@ -21,7 +21,6 @@ import {createSelectionModel} from 'selection-model';
 import {createImageClientAdapter} from 'image-client-adapter';
 import {createNativeClassPresentationProvider, createNativeClassSubject, createNativeMethodPresentationProvider, createNativeSmalltalkBrowser} from 'native-smalltalk-browser';
 import {createProjectBrowser, createProjectPresentationProvider, createProjectSubject} from 'project-browser';
-import {observeChanges} from 'image-observation';
 import {
   createPortableRuntime,
   installSmalltalkKernel,
@@ -324,7 +323,6 @@ async function setup({imageId, ids}) {
     return {denied: true};
   };
   globalThis.__session = session;
-  globalThis.__obsPollCount = 0;
 
   globalThis.__jsenv_on_push = async (payloadJson) => {
     const {intent, surfaceHandle} = JSON.parse(payloadJson);
@@ -342,27 +340,6 @@ async function setup({imageId, ids}) {
   const selectObject = async (objectId, authority) => {
     await shell.selectObject(ref(objectId), {authority, readBlockId: ids.readBlockId});
   };
-  const countedObserve = (observedImageId, {
-    authority = null,
-    blockId,
-    afterCursor,
-    signal,
-  } = {}) => observeChanges({
-    poll: async (cursor) => {
-      const result = await adapter.observePull({
-        imageId: observedImageId,
-        afterCursor: cursor,
-        authority,
-        blockId,
-      });
-      globalThis.__obsPollCount += 1;
-      return result;
-    },
-    afterCursor,
-    signal,
-    intervalMs: OBSERVE_INTERVAL_MS,
-  });
-
   session.open = async (rootObjectId) => {
     if (rootObjectId !== root.objectId) throw new TypeError('unexpected root object id');
     await shell.openWorkspace(ref(rootObjectId), {
@@ -513,40 +490,29 @@ async function setup({imageId, ids}) {
     };
   };
 
-  session.obsPollCount = () => globalThis.__obsPollCount;
-
-  session.follow = () => {
-    const observeForFollow = (observedImageId, opts) => {
-      const lane = countedObserve(observedImageId, opts);
-      session.followLaneIsAsyncIterable = Boolean(
-        lane && typeof lane[Symbol.asyncIterator] === 'function',
-      );
-      if (!session.followLaneIsAsyncIterable) {
-        throw new TypeError('follow observation lane must be an async iterable');
-      }
-      return lane;
-    };
+  session.follow = async () => {
+    const authority = authorities.read(primary.objectId);
+    let anchored = false;
     session.followHandle = shell.followSelected({
-      observe: observeForFollow,
-      imageId,
-      authority: authorities.read(primary.objectId),
-      observationBlockId: ids.observationBlockId,
-      readBlockId: ids.readBlockId,
+      async openObservation(opts) {
+        const lease = await adapter.openObservation({...opts, authority, blockId: ids.observationBlockId,
+          intervalMs: OBSERVE_INTERVAL_MS});
+        anchored = lease.cursor.length > 0;
+        return lease;
+      },
+      imageId, authority, readBlockId: ids.readBlockId,
       onUpdate: () => { session.obsEvents += 1; },
       onError: () => { session.obsError = (session.obsError ?? 0) + 1; },
       onDeferred: () => { session.onDeferredCount += 1; },
     });
-    return {
-      following: Boolean(session.followHandle),
-      asyncIterable: session.followLaneIsAsyncIterable === true,
-    };
+    await session.followHandle.ready;
+    return {following: true, anchored};
   };
 
-  session.unfollow = () => {
-    if (session.followHandle) {
-      session.followHandle.stop();
-      session.followHandle = null;
-    }
+  session.unfollow = async () => {
+    const follow = session.followHandle;
+    session.followHandle = null;
+    await follow?.stop();
     return true;
   };
 
@@ -663,10 +629,13 @@ async function setup({imageId, ids}) {
   };
 
   session.teardown = async () => {
-    session.unfollow();
-    session.unsubscribeIntents?.();
-    await compositor.destroy();
-    await runtime.close();
+    try {
+      await session.unfollow();
+    } finally {
+      session.unsubscribeIntents?.();
+      await compositor.destroy();
+      await runtime.close();
+    }
     return {destroyed: true};
   };
 

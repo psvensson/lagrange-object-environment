@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {getEventListeners} from 'node:events';
+import {selectedObservation as feed} from './support/selected-observation.js';
 import assert from 'node:assert/strict';
 import {createEnvironmentShell, UnsupportedNavigationTargetError} from '../src/environment-shell.js';
 import {createSelectionModel} from '../src/selection-model.js';
@@ -22,7 +24,7 @@ const bounded = {timeout: 5000};
 
 // Real shared owners, with controlled lower reads and renderer suspensions.
 // There is no fake history implementation or private ledger inspection.
-function harness(t, {afterPresent = null} = {}) {
+function harness(t, {afterPresent = null, navigate = null} = {}) {
   const records = new Map();
   const reads = [];
   const dispatches = [];
@@ -62,7 +64,7 @@ function harness(t, {afterPresent = null} = {}) {
     },
   }) : actualCompositor;
   const selectionModel = createSelectionModel();
-  const shell = createEnvironmentShell({navigator, compositor, selectionModel, writableSlots: ['title']});
+  const shell = createEnvironmentShell({navigator: navigate ? {navigate: (...args) => navigate(navigator, ...args)} : navigator, compositor, selectionModel, writableSlots: ['title']});
   const router = createCommandRouter({compositor, commandRegistry: commands,
     authorityProvider: () => ({principal: 'test-editor'}),
     dispatch: (command, subject, {context}) => command.run(subject, context),
@@ -95,24 +97,6 @@ function harness(t, {afterPresent = null} = {}) {
     edit(options = {}) {
       return shell.handleEditField({key: 0, text: 'changed', commandId: 'edit-title', commandRouter: router,
         surfaceHandle: compositor.surfaceHandleForView(shell.inspectorViewId), ...options});
-    },
-  };
-}
-
-function feed() {
-  const changes = [];
-  let wake = null;
-  function notify() { const current = wake; wake = null; current?.(); }
-  return {
-    push(change) { changes.push(change); notify(); },
-    async *observe(_imageId, {signal}) {
-      signal.addEventListener('abort', notify, {once: true});
-      try {
-        while (!signal.aborted) {
-          if (changes.length) yield changes.shift();
-          else await new Promise(resolve => { wake = resolve; });
-        }
-      } finally { signal.removeEventListener('abort', notify); }
     },
   };
 }
@@ -599,8 +583,12 @@ test('navigation: deferred observation uses its original follow context, not the
   const h = harness(t);
   const a = h.put(ref('a'));
   await h.shell.openWorkspace(a);
-  await h.shell.selectObject(a);
   const followAuthority = {principal: 'follow-reader'};
+  const changes = feed();
+  const deferred = h.gate();
+  const follow = h.follow({openObservation: changes.openObservation, authority: followAuthority, readBlockId: 'follow-read', onDeferred: deferred.resolve});
+  await follow.ready;
+  await h.shell.selectObject(a);
   const editAuthority = {principal: 'edit-reader'};
   h.readWith(request => ({slots: {title: {kind: 'text', value: request.blockId}}, indexed: [], versionToken: `${request.blockId}-token`}));
   const entered = h.gate();
@@ -608,9 +596,6 @@ test('navigation: deferred observation uses its original follow context, not the
   h.editWith(async () => { entered.resolve(); await release.promise; return 'edited'; });
   const editing = h.edit({authority: editAuthority, readBlockId: 'edit-read'});
   await entered.promise;
-  const changes = feed();
-  const deferred = h.gate();
-  h.follow({observe: changes.observe, authority: followAuthority, readBlockId: 'follow-read', onDeferred: deferred.resolve});
   changes.push({imageId: 'img', objectId: 'a'});
   await deferred.promise;
   release.resolve();
@@ -628,6 +613,11 @@ test('navigation: re-deferral retains origin context and cannot overwrite a newe
     const h = harness(t);
     const a = h.put(ref('a'));
     await h.shell.openWorkspace(a);
+    const originalAuthority = {principal: 'original-follow'};
+    const original = feed();
+    const deferred = h.gate();
+    const follow = h.follow({openObservation: original.openObservation, authority: originalAuthority, readBlockId: 'original-follow', onDeferred: deferred.resolve});
+    await follow.ready;
     await h.shell.selectObject(a);
     const readEntered = h.gate();
     const readRelease = h.gate();
@@ -649,10 +639,6 @@ test('navigation: re-deferral retains origin context and cannot overwrite a newe
     });
     const firstEdit = h.edit({authority: {principal: 'edit-one'}, readBlockId: 'edit-one'});
     await firstEntered.promise;
-    const originalAuthority = {principal: 'original-follow'};
-    const original = feed();
-    const deferred = h.gate();
-    h.follow({observe: original.observe, authority: originalAuthority, readBlockId: 'original-follow', onDeferred: deferred.resolve});
     original.push({objectId: 'a'});
     await deferred.promise;
     const busy = h.shell.inspectSelected({readBlockId: 'held-read'});
@@ -662,12 +648,11 @@ test('navigation: re-deferral retains origin context and cannot overwrite a newe
     const secondEdit = h.edit({authority: {principal: 'edit-two'}, readBlockId: 'edit-two'});
     await secondEntered.promise;
     const newerAuthority = {principal: 'newer-follow'};
+    let replacement;
     if (newer) {
       const changes = feed();
-      const seen = h.gate();
-      h.follow({observe: changes.observe, authority: newerAuthority, readBlockId: 'newer-follow', onDeferred: seen.resolve});
+      replacement = h.follow({openObservation: changes.openObservation, authority: newerAuthority, readBlockId: 'newer-follow'});
       changes.push({objectId: 'a'});
-      await seen.promise;
     }
     readRelease.resolve();
     await busy;
@@ -675,6 +660,7 @@ test('navigation: re-deferral retains origin context and cannot overwrite a newe
     assert.equal(h.reads.filter(({blockId}) => blockId?.endsWith('follow')).length, 0, 'queued drain re-defers while the second edit is held');
     secondRelease.resolve();
     await secondEdit;
+    if (replacement) await replacement.ready;
     await h.shell.goForward();
     const expected = newer ? 'newer-follow' : 'original-follow';
     assert.equal(h.reads.at(-1).blockId, expected);
@@ -689,6 +675,10 @@ test('navigation: a follow queued before an edit rechecks the barrier at actual 
   const h = harness(t);
   const a = h.put(ref('a'));
   await h.shell.openWorkspace(a);
+  const changes = feed();
+  const deferred = h.gate();
+  const follow = h.follow({openObservation: changes.openObservation, readBlockId: 'follow', onDeferred: deferred.resolve});
+  await follow.ready;
   await h.shell.selectObject(a);
   const entered = h.gate();
   const release = h.gate();
@@ -698,9 +688,6 @@ test('navigation: a follow queued before an edit rechecks the barrier at actual 
   });
   const busy = h.shell.inspectSelected({readBlockId: 'held'});
   await entered.promise;
-  const changes = feed();
-  const deferred = h.gate();
-  h.follow({observe: changes.observe, readBlockId: 'follow', onDeferred: deferred.resolve});
   changes.push({objectId: 'a'});
   await turn(); // drain event delivery's microtasks; the explicit read hold still owns the lane
   const editEntered = h.gate();
@@ -724,15 +711,16 @@ test('navigation: an old-image or stopped deferred follow never reads for the cu
     const a = h.put(ref('same'), 'A', 'token-a');
     const b = h.put(ref('same', 'other-image'), 'B', 'token-b');
     await h.shell.openWorkspace(a);
+    const changes = feed();
+    const deferred = h.gate();
+    const follow = h.follow({openObservation: changes.openObservation, readBlockId: 'old-follow', onDeferred: deferred.resolve});
+    await follow.ready;
     await h.shell.selectObject(a);
     const entered = h.gate();
     const release = h.gate();
     h.editWith(async () => { entered.resolve(); await release.promise; });
     const editing = h.edit({readBlockId: 'edit'});
     await entered.promise;
-    const changes = feed();
-    const deferred = h.gate();
-    const follow = h.follow({observe: changes.observe, readBlockId: 'old-follow', onDeferred: deferred.resolve});
     changes.push({objectId: 'same'});
     await deferred.promise;
     if (action === 'change-image') {
@@ -752,6 +740,10 @@ test('navigation: awaited edit-error recovery keeps the edit context and clears 
   const h = harness(t);
   const a = h.put(ref('a'));
   await h.shell.openWorkspace(a);
+  const changes = feed();
+  const deferred = h.gate();
+  const follow = h.follow({openObservation: changes.openObservation, authority: {principal: 'follow'}, readBlockId: 'follow-read', onDeferred: deferred.resolve});
+  await follow.ready;
   await h.shell.selectObject(a);
   const editAuthority = {principal: 'edit-recovery'};
   h.readWith(request => ({slots: {title: {kind: 'text', value: request.blockId}}, indexed: [], versionToken: `${request.blockId}-token`}));
@@ -763,9 +755,6 @@ test('navigation: awaited edit-error recovery keeps the edit context and clears 
   const editing = h.edit({authority: editAuthority, readBlockId: 'edit-recovery',
     onEditError: async (error, {reread}) => { assert.equal(error, failure); recovered = await reread(); }});
   await entered.promise;
-  const changes = feed();
-  const deferred = h.gate();
-  h.follow({observe: changes.observe, authority: {principal: 'follow'}, readBlockId: 'follow-read', onDeferred: deferred.resolve});
   changes.push({objectId: 'a'});
   await deferred.promise;
   release.resolve();
@@ -783,14 +772,15 @@ test('navigation: stopping a follow during a held read prevents its late present
   const h = harness(t);
   const a = h.put(ref('a'));
   await h.shell.openWorkspace(a);
+  const changes = feed();
+  const updates = [];
+  const follow = h.follow({openObservation: changes.openObservation, onUpdate: descriptor => updates.push(descriptor)});
+  await follow.ready;
   await h.shell.selectObject(a);
   const old = h.descriptor();
   const entered = h.gate();
   const release = h.gate();
   h.readWith(async request => { entered.resolve(); await release.promise; return h.normalRead(request); });
-  const changes = feed();
-  const updates = [];
-  const follow = h.follow({observe: changes.observe, onUpdate: descriptor => updates.push(descriptor)});
   changes.push({objectId: 'a'});
   await entered.promise;
   follow.stop();
@@ -800,4 +790,312 @@ test('navigation: stopping a follow during a held read prevents its late present
   assert.deepEqual(updates, []);
   await h.edit();
   assert.equal(h.dispatches.at(-1).context.versionToken, null, 'a cancelled read cannot leave its prior token eligible');
+});
+
+test('selected follow anchors before its startup reread and replays a concurrent matching change on the same visit', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a'), 'before', 'v1');
+  await h.shell.openWorkspace(h.put(ref('root')));
+  await h.shell.selectObject(a);
+  const changes = feed(), opening = h.gate(), entered = h.gate(), release = h.gate(), updated = h.gate();
+  let openCount = 0, followReads = 0;
+  const authority = {principal: 'follow'};
+  h.readWith(async request => {
+    const snapshot = h.normalRead(request);
+    if (request.authority === authority && ++followReads === 1) {
+      entered.resolve(); await release.promise;
+    }
+    return snapshot;
+  });
+  const follow = h.follow({authority, readBlockId: 'live-read', async openObservation(options) {
+    assert.deepEqual(Object.keys(options).sort(), ['imageId', 'signal']);
+    assert.equal(options.imageId, 'img');
+    openCount++;
+    await opening.promise;
+    return changes.openObservation();
+  }, onUpdate: updated.resolve});
+  await turn();
+  assert.equal(openCount, 1);
+  assert.equal(followReads, 0);
+  opening.resolve();
+  await entered.promise;
+  h.put(a, 'during startup', 'v2');
+  changes.push({objectId: 'elsewhere'});
+  changes.push({objectId: 'a', imageId: 'foreign'});
+  changes.push({objectId: 'a', imageId: 'img'});
+  release.resolve();
+  await follow.ready;
+  await updated.promise;
+  assert.equal(followReads, 2);
+  assert.equal(h.shell._inspectorToken().token, 'v2');
+  assert.equal(h.descriptor().parameters.fields.title.value, 'during startup');
+  assert.deepEqual(h.shell.navigationState(), {current: a, canBack: true, canForward: false});
+  assert.equal((await h.shell.goBack()).subject.objectId, 'root');
+  assert.equal(openCount, 1);
+  await follow.stop();
+  assert.equal(changes.stops, 1);
+});
+
+test('selected follow fences opening synchronously, removes the external listener and retires a late lease', bounded, async t => {
+  const h = harness(t);
+  const external = new AbortController();
+  const changes = feed(), entered = h.gate(), release = h.gate();
+  const follow = h.follow({signal: external.signal, openObservation: async () => {
+    entered.resolve(); await release.promise; return changes.openObservation();
+  }});
+  assert.ok(Object.isFrozen(follow));
+  await entered.promise;
+  assert.equal(getEventListeners(external.signal, 'abort').length, 1);
+  external.abort();
+  assert.equal(getEventListeners(external.signal, 'abort').length, 0);
+  assert.equal(follow.stop(), follow.done);
+  await assert.rejects(follow.ready, {name: 'AbortError'});
+  const replacement = h.follow({openObservation: feed().openObservation});
+  await replacement.ready;
+  release.resolve();
+  await follow.done;
+  assert.equal(changes.stops, 1);
+  await replacement.stop();
+});
+
+test('selected follow termination releases a held navigator read and only fences its original paired token', bounded, async t => {
+  for (const phase of ['initial', 'change']) {
+    for (const end of ['stop', 'replace', 'fail', 'clean']) {
+      const h = harness(t);
+      const a = h.put(ref('a'), 'A', 'a-token');
+      const b = h.put(ref('b'), 'B', 'b-token');
+      await h.shell.openWorkspace(a);
+      const changes = feed(), entered = h.gate(), late = h.gate();
+      const errors = [], updates = [];
+      const error = Object.assign(new Error('independent interruption'), {name: 'AbortError'});
+      const external = new AbortController();
+      if (phase === 'initial') await h.shell.selectObject(a);
+      h.readWith(async request => {
+        if (request.blockId === 'held') {
+          entered.resolve(); await late.promise;
+          throw new Error('obsolete lower read');
+        }
+        return h.normalRead(request);
+      });
+      const follow = h.follow({openObservation: changes.openObservation, signal: external.signal, readBlockId: 'held',
+        onError: e => errors.push(e), onUpdate: d => updates.push(d)});
+      if (phase === 'change') {
+        await follow.ready;
+        await h.shell.selectObject(a);
+        changes.push({objectId: 'a'});
+      }
+      await entered.promise;
+      assert.equal(h.shell._inspectorToken().token, 'a-token');
+      let replacement;
+      if (end === 'stop') external.abort();
+      else if (end === 'replace') replacement = h.follow({openObservation: feed().openObservation});
+      else if (end === 'fail') changes.fail(error);
+      else changes.retire();
+      if (end === 'stop' || end === 'replace') {
+        assert.equal(h.shell._inspectorToken().token, null, 'stop/replacement revoked the admitted read synchronously');
+        if (phase === 'initial') await assert.rejects(follow.ready, {name: 'AbortError'});
+        await follow.done;
+        assert.deepEqual(errors, []);
+      } else {
+        const expected = end === 'fail' ? error : /ended unexpectedly/;
+        await assert.rejects(follow.done, expected);
+        if (phase === 'initial') await assert.rejects(follow.ready, expected);
+        assert.equal(errors.length, 1);
+        assert.equal(h.shell._inspectorToken().token, null);
+      }
+      assert.equal(getEventListeners(external.signal, 'abort').length, 0);
+      assert.equal(changes.stops, 1);
+      await replacement?.ready;
+      await h.shell.selectObject(b); // before the old read settles
+      const descriptor = h.descriptor();
+      late.resolve();
+      await turn();
+      assert.equal(h.descriptor(), descriptor);
+      assert.equal(h.shell._inspectorToken().token, 'b-token');
+      assert.deepEqual(updates, []);
+    }
+  }
+});
+
+test('deferred read failure retires its originating follow while the settled edit keeps its result', bounded, async t => {
+  const failure = new Error('deferred navigator failed');
+  const h = harness(t, {navigate: async (navigator, ref, options) => {
+    if (options.readBlockId === 'follow-read') throw failure;
+    return navigator.navigate(ref, options);
+  }});
+  const changes = feed(), deferred = h.gate(), entered = h.gate(), release = h.gate();
+  const errors = [];
+  const follow = h.follow({openObservation: changes.openObservation, readBlockId: 'follow-read',
+    onError: error => errors.push(error), onDeferred: deferred.resolve});
+  await follow.ready;
+  const a = h.put(ref('a'));
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  h.editWith(async () => { entered.resolve(); await release.promise; return 'edit committed'; });
+  const editing = h.edit();
+  await entered.promise;
+  changes.push({objectId: 'a'});
+  await deferred.promise;
+  release.resolve();
+  assert.equal(await editing, 'edit committed');
+  await assert.rejects(follow.done, failure);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(changes.stops, 1);
+});
+
+test('selected follow retirement joins an admitted renderer or update callback, including its actual error', bounded, async t => {
+  for (const stage of ['renderer', 'callback']) {
+    const h = harness(t);
+    const a = h.put(ref('a'));
+    const changes = feed(), entered = h.gate(), release = h.gate();
+    const failure = new Error('admitted operation failed'), errors = [];
+    async function held() { entered.resolve(); await release.promise; throw failure; }
+    const follow = h.follow({openObservation: changes.openObservation,
+      onUpdate: stage === 'callback' ? held : () => assert.fail('obsolete update'),
+      onError: error => errors.push(error)});
+    await follow.ready;
+    await h.shell.openWorkspace(a);
+    await h.shell.selectObject(a);
+    if (stage === 'renderer') h.attachWith(held);
+    changes.push({objectId: 'a'});
+    await entered.promise;
+    let finished = false;
+    follow.stop().then(() => { finished = true; }, () => { finished = true; });
+    await turn();
+    assert.equal(changes.stops, 1);
+    assert.equal(finished, false);
+    release.resolve();
+    await assert.rejects(follow.done, stage === 'callback' ? failure : RendererResourceLostError);
+    assert.deepEqual(errors, [], 'an obsolete follow does not call the reporter');
+  }
+});
+
+test('selected follow reports independent callback/iterator failures once and retains a failed reporter', bounded, async t => {
+  for (const stage of ['callback', 'iterator']) {
+    const h = harness(t);
+    const changes = feed(), errors = [];
+    const failure = new Error('update failed'), reportError = new Error('report failed');
+    const follow = h.follow({openObservation: changes.openObservation, onUpdate: async () => { throw failure; },
+      onError: async error => { errors.push(error); throw reportError; }});
+    await follow.ready;
+    const a = h.put(ref('a'));
+    await h.shell.openWorkspace(a);
+    await h.shell.selectObject(a);
+    if (stage === 'callback') changes.push({objectId: 'a'});
+    else changes.exhaust();
+    await assert.rejects(follow.done, error => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors.length, 2);
+      assert.equal(error.errors[0], errors[0]);
+      assert.equal(error.errors[1], reportError);
+      return true;
+    });
+    assert.equal(errors.length, 1);
+    if (stage === 'callback') assert.equal(errors[0], failure);
+    else assert.match(errors[0].message, /ended unexpectedly/);
+    assert.equal(changes.stops, 1);
+  }
+});
+
+test('stopping a follow queued behind a foreground read retires without invalidating the foreground token', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a'), 'shown', 'shown-token');
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const entered = h.gate(), release = h.gate();
+  h.readWith(async request => {
+    if (request.blockId === 'foreground') { entered.resolve(); await release.promise; }
+    return h.normalRead(request);
+  });
+  const foreground = h.shell.inspectSelected({readBlockId: 'foreground'});
+  await entered.promise;
+  const changes = feed();
+  const follow = h.follow({openObservation: changes.openObservation, readBlockId: 'queued'});
+  await turn();
+  let retired = false;
+  follow.stop().then(() => { retired = true; });
+  await assert.rejects(follow.ready, {name: 'AbortError'});
+  await turn();
+  assert.equal(retired, true, 'the unrelated still-held foreground read cannot own follow retirement');
+  assert.equal(h.shell._inspectorToken().token, 'shown-token');
+  assert.equal(changes.stops, 1);
+  release.resolve();
+  await foreground;
+  await h.shell.goForward();
+  assert.equal(h.reads.some(({blockId}) => blockId === 'queued'), false);
+});
+
+test('selected follow startup reads the selection admitted ahead of it under the follow authority', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a')), b = h.put(ref('b'), 'foreground-only secret', 'private-token');
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const entered = h.gate(), release = h.gate();
+  const restricted = {principal: 'restricted'};
+  h.readWith(async request => {
+    if (request.blockId === 'held') { entered.resolve(); await release.promise; }
+    if (request.authority === restricted && request.objectId === 'b') {
+      throw Object.assign(new Error('B is private'), {name: 'AuthorityError'});
+    }
+    return h.normalRead(request);
+  });
+  const held = h.shell.inspectSelected({readBlockId: 'held'});
+  await entered.promise;
+  const navigation = h.shell.selectObject(b, {readBlockId: 'foreground'});
+  const changes = feed();
+  const follow = h.follow({openObservation: changes.openObservation, authority: restricted, readBlockId: 'follow'});
+  await turn();
+  release.resolve();
+  await held;
+  assert.equal((await navigation).parameters.fields.title.value, 'foreground-only secret');
+  await follow.ready;
+  const followReads = h.reads.filter(r => r.authority === restricted);
+  assert.deepEqual(followReads.map(r => [r.objectId, r.blockId]), [['b', 'follow']]);
+  assert.equal(h.descriptor().kind, 'unauthorized-reference');
+  assert.equal(h.shell._inspectorToken().token, null);
+  assert.deepEqual(h.shell.navigationState(), {current: b, canBack: true, canForward: false});
+  assert.equal((await h.shell.goBack()).subject.objectId, 'a', 'the startup reread added no visit');
+  await follow.stop();
+});
+
+test('selected follow preserves null and undefined operational rejection reasons on every startup channel', bounded, async t => {
+  for (const stage of ['opener', 'lease']) {
+    for (const reason of [null, undefined]) {
+      const h = harness(t);
+      const changes = feed(), errors = [];
+      if (stage === 'lease') changes.fail(reason);
+      const follow = h.follow({
+        openObservation: stage === 'lease' ? changes.openObservation : () => Promise.reject(reason),
+        onError: error => errors.push(error),
+      });
+      const outcomes = await Promise.allSettled([follow.ready, follow.done]);
+      assert.deepEqual(outcomes, [{status: 'rejected', reason}, {status: 'rejected', reason}]);
+      assert.deepEqual(errors, [reason]);
+      assert.equal(changes.stops, stage === 'lease' ? 1 : 0);
+    }
+  }
+});
+
+test('selected follow refuses malformed lease handoffs before ready and attempts available cleanup once', bounded, async t => {
+  for (const defect of ['absent', 'done', 'stop', 'changes', 'iterator', 'cursor']) {
+    const h = harness(t);
+    const external = new AbortController();
+    const errors = [];
+    let stops = 0;
+    const lease = {cursor: 'opaque', changes: { [Symbol.asyncIterator]() { return {next() { return new Promise(() => {}); }}; }},
+      done: new Promise(() => {}), stop() { stops++; }};
+    if (defect === 'iterator') lease.changes = {[Symbol.asyncIterator]: () => ({})};
+    else delete lease[defect];
+    const follow = h.follow({signal: external.signal, openObservation: async () => defect === 'absent' ? null : lease,
+      onError: error => errors.push(error)});
+    let outcomes;
+    Promise.allSettled([follow.ready, follow.done]).then(results => { outcomes = results; });
+    await turn();
+    assert.ok(outcomes, defect + ' stranded a receipt');
+    assert.ok(errors[0] instanceof TypeError);
+    assert.deepEqual(outcomes, [{status: 'rejected', reason: errors[0]}, {status: 'rejected', reason: errors[0]}]);
+    assert.equal(errors.length, 1);
+    assert.equal(getEventListeners(external.signal, 'abort').length, 0);
+    assert.equal(stops, ['absent', 'stop'].includes(defect) ? 0 : 1);
+  }
 });
