@@ -1,7 +1,8 @@
 # 0017 — A remote read service composes existing authorized Images operations
 
-Status: accepted (Bead 6g7), amended by top.4 Slice A for explicit authenticated
-session and observation transport, and by B1 for bound Theme lease acquisition.
+Accepted in Bead 6g7. Subsequent amendments cover authenticated sessions and
+observation (top.4 A), bound Theme observation (top.4 B1), and the explicitly
+enabled single-object text edit (8mf.1).
 
 ## Context
 
@@ -24,12 +25,13 @@ performs an application read or installs image records.
 
 ### Versioned connection and identity
 
-`ImageReadConnection` owns both closed protocols on the same `/v1/read` endpoint:
+`ImageReadConnection` owns these closed protocols on the same `/v1/read` endpoint:
 
 | Protocol | Operations | Successful envelope |
 | --- | --- | --- |
 | `environment-image-read/v1` | Project read, object read | `{protocol, ok:true, result}` |
 | Explicit `environment-image-read/v2` | Session opening, Project read, object read, observation pull | `{protocol, ok:true, principal, result}` |
+| Explicit `environment-image-read/v3` | The v2 operations and one text-slot edit | `{protocol, ok:true, principal, result}` |
 
 Default v1 construction and its read-only adapter shape remain unchanged. The
 server may accept v1 alongside v2; neither client nor server silently upgrades a
@@ -41,7 +43,7 @@ high-water and per-event cursor strings. Empty is request-only: delivering it as
 result would silently restart anchoring and lose changes. The connection rejects
 such a result as `INVALID_RESPONSE` and retires the connection. A caller cannot
 choose an executable Block or send principal, grants, authority, source or
-arbitrary operations. Writable lists remain empty.
+arbitrary operations. The v1 and v2 operations remain read-only.
 
 The client opts in with
 `createImageReadConnection({request, authenticatedSession:true, imageId})`.
@@ -71,6 +73,40 @@ context property, and does not mint contexts. A principal is descriptive identit
 not a grant; lower reads and observation still check the actual context. A test
 operator root may issue exact grants for a controlled proof, but does not establish
 production identity policy.
+
+### One server-bound text edit (v3)
+
+The operator enables v3 by providing `textSlotEdit: {objectId, blockId}` in
+addition to the authenticated session configuration. Before listening, the host
+uses `ImageClientAdapter.bindTextSlotMutation` to admit the installed binding and
+obtain its single mapped slot. The deployment fixes the object. No client chooses
+the mutation Block. This configuration performs no reads of the application object.
+
+The client opts in with `authenticatedSession: true, textSlotEditing: true`
+and a bound image. Opening returns only the principal and a null wire result.
+A successful v3 object read returns `{record, editableSlot}`. The record comes
+from the ordinary authorized object read. Only a read of the bound target
+discloses the mapped slot when the authorized record contains a text value there. Other readable objects return null for that slot.
+An unsuccessful read discloses neither a locator nor a slot. The slot describes
+where the command applies, and the per-request Images authority decides whether
+it may execute.
+
+The closed `edit-text-slot` request carries `protocol`, `operation`, `imageId`,
+`objectId`, `slot`, `text`, `versionToken` and `expectedPrincipal`. The client
+connection supplies the principal fixed at opening. The service authenticates
+again, obtains the actual authority for this request, and checks its projected
+principal for exact equality *before* invoking the admitted mutation. A mismatch
+returns the fixed authentication failure and fences the client. The service
+passes the caller's exact displayed nonempty token to Images. The only success
+acknowledgement is null. The v3 edit's fixed HTTP 409 `CONFLICT` response
+covers a displayed version mismatch and a concurrent Images CAS refusal. Before dispatch the service rereads under the same authority, requires an existing text value and matches the displayed token. The bound mutation adapter delegates write authority and token scope validation to Images before reporting a mismatch. The executor checks both again at the actual write. A client must reread
+under current authority to present the current value after a success or conflict.
+
+A timeout or lost response can coexist with a later commit. Each edit is sent
+once. The server retains admission through actual mutation settlement and
+suppresses late delivery. A concurrent read while an ambiguous mutation remains
+outstanding observes the state at that read and cannot establish the write's
+final outcome.
 
 ### Observation ownership and capacity
 
@@ -116,8 +152,8 @@ validate TLS for remote endpoints, forbid credential-forwarding redirects, limit
 response bytes, and keep credentials out of semantic/UI state. There are no
 retries or mock/auto fallback in a live deployment.
 
-Timeout or disconnect cancels response delivery. Images reads and observation
-pulls currently have no cancellation signal, so an admitted operation occupies
+Timeout or disconnect cancels response delivery. Images reads, observation
+pulls and text mutations currently have no cancellation signal, so an admitted operation occupies
 capacity until its actual promise settles. The default service admits at most 16
 operations, limits requests to 16 KiB and responses to 4 MiB, and applies a
 10-second operation deadline across body, authentication, context/principal
@@ -139,8 +175,8 @@ bridge. ADRs 0002, 0005, 0010 and 0014 remain in force.
 ## Consequences and proof
 
 The default remote adapter supports explicit Refresh and no observation. The
-opt-in authenticated adapter adds bounded observation leases, without a remote
-mutation, compiler or installer API. Grant revocation is not an observation event:
+v2 authenticated adapter adds bounded observation leases. The v3 wire adds only
+the operator-bound text edit. Grant revocation is not an observation event:
 a context can become unable to see further invalidations without receiving an
 immediate withdrawal notice. Retargeting an unreadable Project member likewise
 need not invalidate the readable Project record. Semantic consumers must keep
