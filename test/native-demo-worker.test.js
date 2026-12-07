@@ -177,6 +177,27 @@ for (const [mode, code] of [['owned', 0], ['late', 0], ['independent', 1], ['agg
   });
 }
 
+for (const stage of ['create', 'listen']) {
+  for (const rejects of [false, true]) {
+    const mode = (rejects ? 'reject-' : 'stop-') + stage;
+    test('real worker attributes pending service acquisition: ' + mode, {timeout: 5000}, async t => {
+      const worker = await ownedWorker(t, mode);
+      await worker.ready();
+      await worker.request(1, 'start');
+      worker.child.send({id: 2, command: 'install'});
+      await worker.until(async () => (await worker.events()).includes(stage + '-pending'));
+      worker.child.kill('SIGTERM');
+      assert.deepEqual(await worker.close, {code: rejects ? 1 : 0, signal: null});
+      const acquiredService = stage === 'listen' || !rejects;
+      const cleanup = [...(acquiredService ? ['service-close'] : []), 'deployment-close', 'runtime-close'];
+      assert.deepEqual((await worker.events()).slice(-cleanup.length), cleanup);
+      assert.equal(worker.messages.some(message => message.id === 2), false);
+      assert.equal(worker.stderr.includes('"phase":"operation"'), rejects);
+      assert.equal(worker.stderr.includes('independent ' + stage + ' failure'), rejects);
+    });
+  }
+}
+
 for (const mode of ['slow-init', 'slow-start', 'slow-listen']) {
   test(`parent disconnect during ${mode} retains acquisitions and never disconnects twice`, {timeout: 5000}, async (t) => {
     const worker = await ownedWorker(t, mode);

@@ -12,6 +12,14 @@ const hold = () => new Promise(() => {});
 const evidenceDirectory = join(dirname(log), 'evidence');
 mkdirSync(evidenceDirectory, {mode: 0o700});
 const record = (text) => appendFileSync(log, text + '\n');
+// Let the real worker's SIGTERM handler enter shutdown while acquisition is pending.
+async function holdServiceAcquisition(stage) {
+  if (mode !== 'stop-' + stage && mode !== 'reject-' + stage) return;
+  const stopped = new Promise(resolve => process.once('SIGTERM', resolve));
+  record(stage + '-pending');
+  await stopped;
+  if (mode === 'reject-' + stage) throw new Error('independent ' + stage + ' failure');
+}
 const originalSend = process.send.bind(process);
 if (mode.startsWith('send-')) process.send = (message, callback) => {
   if (message.id !== 2) return originalSend(message, callback);
@@ -69,8 +77,8 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
         }
       }};
     },
-    async createService() { return {
-      async listen() { record('listen-enter'); if (mode === 'slow-listen') await sleep(80);
+    async createService() { await holdServiceAcquisition('create'); return {
+      async listen() { await holdServiceAcquisition('listen'); record('listen-enter'); if (mode === 'slow-listen') await sleep(80);
         record('listening'); return {host: '127.0.0.1', port: 1234, secure: false}; },
       async close() { record('service-close');
         if (mode === 'ceiling-service-held') await hold();

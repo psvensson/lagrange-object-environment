@@ -77,9 +77,9 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
       } finally { installController = null; }
       if (stopping) throw installStopReason;
       service = await createService(deployment.service);
-      if (stopping) throw new Error('Demo node stopping');
+      if (stopping) throw installStopReason;
       const address = await service.listen({host: '127.0.0.1', port: 0});
-      if (stopping) throw new Error('Demo node stopping');
+      if (stopping) throw installStopReason;
       state = 'serving';
       return address;
     }
