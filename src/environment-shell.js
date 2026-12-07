@@ -426,7 +426,11 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       return Object.freeze({ref, key: selectionKey(ref), authority, readBlockId, signal: owned, change, drain});
     }
     async function read(request) {
-      const descriptor = await enqueueReread(() => {
+      // A foreground navigation may still own the lane. Once this follow
+      // actually enters, keep the operation receipt across cancellation:
+      // readSelectedInLane releases a held navigator but joins its renderer.
+      let admitted;
+      const descriptor = await whileFollowing(owned, () => enqueueReread(() => {
         if (owned.aborted || selectionKey(selectionModel.selectedSubject()) !== request.key) return null;
         if (editInFlight > 0) {
           // A read already queued when the edit started must not displace
@@ -434,9 +438,13 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           if (request.change !== null) deferredObservation ??= request;
           return DEFERRED_READ;
         }
-        return readSelectedInLane(request.ref, request, {mode: 'reread'}, owned);
-      });
-      if (owned.aborted) return null;
+        admitted = readSelectedInLane(request.ref, request, {mode: 'reread'}, owned);
+        return admitted;
+      }));
+      if (owned.aborted) {
+        await admitted;
+        return null;
+      }
       if (request.change !== null) {
         if (descriptor === DEFERRED_READ) await onDeferred?.(request.change);
         else if (descriptor && selectionKey(selectionModel.selectedSubject()) === request.key

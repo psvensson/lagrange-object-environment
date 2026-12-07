@@ -996,3 +996,31 @@ test('selected follow reports independent callback/iterator failures once and re
     assert.equal(changes.stops, 1);
   }
 });
+
+test('stopping a follow queued behind a foreground read retires without invalidating the foreground token', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a'), 'shown', 'shown-token');
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const entered = h.gate(), release = h.gate();
+  h.readWith(async request => {
+    if (request.blockId === 'foreground') { entered.resolve(); await release.promise; }
+    return h.normalRead(request);
+  });
+  const foreground = h.shell.inspectSelected({readBlockId: 'foreground'});
+  await entered.promise;
+  const changes = feed();
+  const follow = h.follow({openObservation: changes.openObservation, readBlockId: 'queued'});
+  await turn();
+  let retired = false;
+  follow.stop().then(() => { retired = true; });
+  await assert.rejects(follow.ready, {name: 'AbortError'});
+  await turn();
+  assert.equal(retired, true, 'the unrelated still-held foreground read cannot own follow retirement');
+  assert.equal(h.shell._inspectorToken().token, 'shown-token');
+  assert.equal(changes.stops, 1);
+  release.resolve();
+  await foreground;
+  await h.shell.goForward();
+  assert.equal(h.reads.some(({blockId}) => blockId === 'queued'), false);
+});
