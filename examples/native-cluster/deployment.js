@@ -31,6 +31,35 @@ async function credential(path) {
   } finally { await file.close(); }
 }
 
+// A native OrderedCollection can store its items in a separate backing object.
+// Grant only an intermediate record that actually connects this collection to
+// its parser-returned first member, using edges visible on the object read lane.
+async function collectionBridgeIds({images, api, objects}) {
+  const links = async ref => {
+    const record = await images.getObject(IMAGE, ref.objectId);
+    return [...Object.values(record?.slots ?? {}), ...(record?.indexed ?? [])]
+      .flatMap(value => api.referencesOfValue(value))
+      .filter(edge => edge.kind === 'ref' && edge.imageId === IMAGE);
+  };
+  const ids = [];
+  for (const [collection, first] of [
+    [objects.documentElements, objects.root], [objects.elements, objects.child], [objects.contents, objects.text],
+  ]) {
+    const edges = await links(collection);
+    if (edges.some(ref => ref.objectId === first.objectId)) continue;
+    let backing = null;
+    for (const edge of edges) {
+      if ((await links(edge)).some(ref => ref.objectId === first.objectId)) {
+        backing = edge;
+        break;
+      }
+    }
+    assert.ok(backing, 'the parsed collection must disclose its first item directly or through its backing record');
+    ids.push(backing.objectId);
+  }
+  return ids;
+}
+
 export async function createDevelopmentDeployment(config, {stage = () => {}, lagrangeRuntime = null, cleanupFailure = () => {}} = {}) {
   const expected = await credential(config.credentialFile);
   const selection = config.selection === undefined
@@ -131,6 +160,7 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
         assert.equal(ref.imageId, IMAGE);
         readableIds.push(ref.objectId);
       }
+      readableIds.push(...await collectionBridgeIds({api, images: runtime.images, objects: application.objects}));
     }
     const readGrants = [...new Set(readableIds)].map(id => ({
       operation: 'object/read', resource: api.objectResource(IMAGE, id),
