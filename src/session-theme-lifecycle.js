@@ -8,8 +8,8 @@ const claimedSessions = new WeakSet();
 const claimedAdapters = new WeakSet();
 
 class SessionThemeCancelledError extends Error {
-  constructor() {
-    super('Session Theme startup was cancelled by close');
+  constructor(message = 'Session Theme startup was cancelled by close') {
+    super(message);
     this.name = 'SessionThemeCancelledError';
   }
 }
@@ -36,15 +36,35 @@ function observedRejection(error) {
   return result;
 }
 
+function dispatchFollow(themeResolver, options, callbacks) {
+  const {selection, authority, blockId, openObservation} = options ?? {};
+  const common = {authority, blockId, openObservation, ...callbacks};
+  if (selection && !Array.isArray(selection) && Object.hasOwn(selection, 'kind')
+      && Object.keys(selection).length === 2) {
+    if (selection.kind === 'catalog-default' && Object.hasOwn(selection, 'imageId')) {
+      return themeResolver.followCatalogDefault({...common, imageId: selection.imageId});
+    }
+    if (selection.kind === 'explicit' && Object.hasOwn(selection, 'themeRef')) {
+      return themeResolver.followTheme({...common, themeRef: selection.themeRef});
+    }
+  }
+  throw new TypeError('Theme selection must be catalog-default/imageId or explicit/themeRef');
+}
+
 /**
- * Own one browser/JavaScript Session's Theme follow and its teardown ordering.
+ * Own one Session's Theme follow and its teardown ordering.
  * ThemeResolver still owns every read and observation; Compositor still owns
  * every view. The private raw compositor cannot bypass this owner's close.
  */
-function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, onThemeError} = {}) {
+function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, themeResolver, onThemeError} = {}) {
   if (!(session instanceof Session)) throw new TypeError('SessionThemeLifecycle requires a Session');
-  if (!rendererAdapter || typeof rendererAdapter !== 'object'
-      || typeof rendererAdapter.setResolvedTokens !== 'function') {
+  const native = nativeStyle !== undefined;
+  if (!rendererAdapter || typeof rendererAdapter !== 'object') throw new TypeError('A renderer adapter is required');
+  if (native && (!nativeStyle || typeof nativeStyle !== 'object' || nativeStyle === rendererAdapter
+      || typeof nativeStyle.setResolvedTokens !== 'function' || typeof nativeStyle.retire !== 'function')) {
+    throw new TypeError('Native Session Theme requires a separate acknowledged style control');
+  }
+  if (!native && typeof rendererAdapter.setResolvedTokens !== 'function') {
     throw new TypeError('SessionThemeLifecycle requires a synchronous renderer setResolvedTokens');
   }
   if (!themeResolver || typeof themeResolver.followTheme !== 'function'
@@ -52,12 +72,13 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     throw new TypeError('SessionThemeLifecycle requires the ThemeResolver follow controls');
   }
   if (typeof onThemeError !== 'function') throw new TypeError('onThemeError must be a synchronous function');
-  if (claimedSessions.has(session) || claimedAdapters.has(rendererAdapter)) {
-    throw new TypeError('Session or renderer adapter already belongs to a Theme lifecycle');
+  if (claimedSessions.has(session) || claimedAdapters.has(rendererAdapter) || claimedAdapters.has(nativeStyle)) {
+    throw new TypeError('Session, renderer adapter or style control already belongs to a Theme lifecycle');
   }
   // Logical destruction must fence admissions synchronously. Defer only the
   // concrete renderer teardown, inside this interaction owner's six-op port.
   // Other methods preserve the actual adapter as receiver and add no await.
+  let lifecycle;
   const rendererPort = Object.fromEntries(RENDERER_ADAPTER_METHODS.map(method => {
     const operation = rendererAdapter[method];
     // Do not let our barrier disguise a missing/nonfunction actual operation:
@@ -67,18 +88,27 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     return [method, async function destroyRendererAfterFollow() {
       // rawCompositor.destroy has ALREADY closed admissions before this can
       // invoke abort listeners or wait for any pending follow work.
-      controller.abort();
+      const retirement = lifecycle.retireBeforeDestroy();
       if (retirement) await retirement;
-      else settleFollow();
       // Retirement records follow failures without throwing them through the
       // renderer's error boundary. Only actual renderer failures cross here.
       await operation.call(rendererAdapter);
     }];
   }));
   const rawCompositor = createCompositor({rendererAdapter: rendererPort});
-  const setResolvedTokens = rendererAdapter.setResolvedTokens.bind(rendererAdapter);
+  lifecycle = native
+    ? acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError)
+    : synchronousLifecycle(rawCompositor, rendererAdapter, themeResolver, onThemeError);
   claimedSessions.add(session);
   claimedAdapters.add(rendererAdapter);
+  if (native) claimedAdapters.add(nativeStyle);
+  const {close, start} = lifecycle;
+  const compositor = Object.freeze({...rawCompositor, destroy: close});
+  return Object.freeze(native ? {compositor, start, close} : {compositor, start, done: lifecycle.done, close});
+}
+
+function synchronousLifecycle(rawCompositor, rendererAdapter, themeResolver, onThemeError) {
+  const setResolvedTokens = rendererAdapter.setResolvedTokens.bind(rendererAdapter);
 
   const controller = new AbortController();
   let started = false;
@@ -135,22 +165,6 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     }
   }
 
-  function dispatchFollow(options) {
-    if (closePromise) return null;
-    const {selection, authority, blockId, openObservation} = options ?? {};
-    const common = {authority, blockId, openObservation, signal: controller.signal, onUpdate, onError: fail};
-    if (selection && !Array.isArray(selection) && Object.hasOwn(selection, 'kind')
-        && Object.keys(selection).length === 2) {
-      if (selection.kind === 'catalog-default' && Object.hasOwn(selection, 'imageId')) {
-        return themeResolver.followCatalogDefault({...common, imageId: selection.imageId});
-      }
-      if (selection.kind === 'explicit' && Object.hasOwn(selection, 'themeRef')) {
-        return themeResolver.followTheme({...common, themeRef: selection.themeRef});
-      }
-    }
-    throw new TypeError('Theme selection must be catalog-default/imageId or explicit/themeRef');
-  }
-
   function start(options = {}) {
     if (started || closePromise) {
       return observedRejection(new TypeError('Session Theme lifecycle can only be started once before close'));
@@ -161,7 +175,8 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     // cancellation or report a failure while retirement is still finishing).
     let attempt;
     const bootstrap = Promise.resolve().then(() => {
-      attempt = dispatchFollow(options);
+      if (closePromise) return null;
+      attempt = dispatchFollow(themeResolver, options, {signal: controller.signal, onUpdate, onError: fail});
       return attempt;
     });
     bootstrap.catch(() => {});
@@ -233,8 +248,182 @@ function createSessionThemeLifecycle({session, rendererAdapter, themeResolver, o
     return closePromise;
   }
 
-  const compositor = Object.freeze({...rawCompositor, destroy: close});
-  return Object.freeze({compositor, start, done, close});
+  function retireBeforeDestroy() {
+    controller.abort();
+    if (retirement) return retirement;
+    settleFollow();
+  }
+  return {start, done, close, retireBeforeDestroy};
+}
+
+function receipt() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  promise.catch(() => {});
+  return {promise, resolve, reject};
+}
+
+// NativeStylePort returns the result of the actual GTK operation. A missing
+// receipt cannot establish readiness, withdrawal, or a terminal port fence.
+async function acknowledge(invoke) {
+  const operation = invoke();
+  if (typeof operation?.then !== 'function') throw new TypeError('Native style operation requires an acknowledgment');
+  await operation;
+}
+
+function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError) {
+  let active = null;
+  let terminal = null;
+  let closing = null;
+  let retirement = null;
+  const portErrors = [];
+
+  function start(options) {
+    if (closing) throw new TypeError('Native Session Theme lifecycle is closing');
+    if (terminal) throw terminal.reason;
+    if (active) throw new TypeError('Previous native Theme attempt must retire before starting');
+
+    const ready = receipt();
+    const done = receipt();
+    const controller = new AbortController();
+    const attempt = Object.freeze({ready: ready.promise, done: done.promise, stop});
+    active = attempt;
+    let stopped = false;
+    let applied = false;
+    let applying;
+    let handling;
+    let dataFailure;
+    let following;
+    const styleErrors = [];
+    const cleanupErrors = [];
+
+    function stop() {
+      if (!stopped) {
+        stopped = true;
+        try { controller.abort(); }
+        catch (error) {
+          cleanupErrors.push(error);
+          try { following?.stop(); } catch (stopError) { cleanupErrors.push(stopError); }
+        }
+      }
+      return attempt.done;
+    }
+
+    function cancelledByPortRetirement(error) {
+      // Only a rejection of THIS setter is inspected. NativeStylePort cancels
+      // queued work with closed; a claimed GTK call keeps its actual result.
+      return closing && error?.name === 'NativeStylePortError' && error.code === 'closed';
+    }
+
+    function update(resolved) {
+      if (stopped || closing || dataFailure) return;
+      applying = acknowledge(() => nativeStyle.setResolvedTokens(resolved.tokens)).then(() => {
+        applied = true;
+      }, error => {
+        if (!cancelledByPortRetirement(error)) styleErrors.push(error);
+        stop();
+      });
+      return applying;
+    }
+
+    function failedRead(error) {
+      if (dataFailure) return;
+      dataFailure = {error};
+      // ThemeResolver may interrupt its wait for update when the lease fails.
+      // Keep custody of the actual port receipt even after the resolver exits.
+      handling = (async () => {
+        if (applying) await applying;
+        if (closing || styleErrors.length) return;
+        try { await acknowledge(() => nativeStyle.setResolvedTokens(null)); }
+        catch (withdrawError) {
+          if (!cancelledByPortRetirement(withdrawError)) styleErrors.push(withdrawError);
+          return;
+        }
+        if (!closing) {
+          try { callSynchronous(onThemeError, 'onThemeError', error); }
+          catch (reportError) { styleErrors.push(reportError); }
+        }
+      })();
+    }
+
+    async function run() {
+      if (stopped) return;
+      // Preserve exact follow identity for the resolver's compound startup
+      // failure. Independent retirement errors prevent any future Refresh.
+      const bootstrap = dispatchFollow(themeResolver, options, {
+        signal: controller.signal, onUpdate: update,
+        onError(error) { if (active === attempt) failedRead(error); },
+      });
+      try { following = await bootstrap; }
+      catch (error) {
+        const parts = themeStartupFailureFor(bootstrap, error);
+        failedRead(parts ? parts.original : error);
+        if (parts) cleanupErrors.push(parts.retirement);
+        return;
+      }
+      if (!stopped && !dataFailure && !following.signal.aborted) {
+        if (applied) ready.resolve();
+        else {
+          cleanupErrors.push(new Error('Theme follow did not establish an acknowledged initial style'));
+          stop();
+        }
+      }
+      try { await following.done; }
+      catch (error) { cleanupErrors.push(error); }
+      if (!stopped && !dataFailure && cleanupErrors.length === 0) failedRead(new Error('Theme follow ended unexpectedly'));
+    }
+
+    async function finish() {
+      try { await run(); }
+      catch (error) { cleanupErrors.push(error); stop(); }
+      stop();
+      if (applying) await applying;
+      if (handling) await handling;
+      const errors = [...(dataFailure ? [dataFailure.error] : []), ...styleErrors, ...cleanupErrors];
+      active = null; // Only now can another attempt acquire a fresh anchor.
+      if (errors.length) {
+        const reason = failureResult(errors, 'Native Session Theme attempt failed');
+        if (styleErrors.length || cleanupErrors.length) terminal = {reason, errors};
+        ready.reject(reason);
+        done.reject(reason);
+      } else {
+        ready.reject(new SessionThemeCancelledError('Native Session Theme attempt stopped before readiness'));
+        done.resolve();
+      }
+    }
+    // Publish the stable handle before dispatching user-supplied operations.
+    Promise.resolve().then(finish);
+    return attempt;
+  }
+
+  function retireBeforeDestroy() {
+    if (retirement) return retirement.promise;
+    retirement = receipt();
+    // Fence the actual port before abort listeners can reenter. Its receipt can
+    // settle independently of a claimed setter's failure or an admitted view.
+    const retired = acknowledge(() => nativeStyle.retire()).catch(error => { portErrors.push(error); });
+    const joined = active?.stop();
+    Promise.allSettled([retired, joined]).then(retirement.resolve);
+    return retirement.promise;
+  }
+
+  function close() {
+    if (closing) return closing.promise;
+    closing = receipt();
+    const destroyed = rawCompositor.destroy(); // synchronously fences views
+    retireBeforeDestroy(); // also when an admitted renderer operation is held
+    async function finishClose() {
+      const teardownErrors = [];
+      try { await destroyed; } catch (error) { teardownErrors.push(error); }
+      const errors = [...(terminal?.errors ?? []), ...portErrors, ...teardownErrors];
+      if (terminal && !portErrors.length && !teardownErrors.length) throw terminal.reason;
+      if (errors.length) throw failureResult(errors, 'Native Session Theme teardown failed');
+    }
+    finishClose().then(closing.resolve, closing.reject);
+    return closing.promise;
+  }
+
+  return {start, close, retireBeforeDestroy};
 }
 
 export {createSessionThemeLifecycle, SessionThemeCancelledError};

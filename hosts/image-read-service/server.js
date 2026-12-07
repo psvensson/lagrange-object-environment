@@ -2,13 +2,12 @@ import {createServer as httpServer} from 'node:http';
 import {createServer as httpsServer} from 'node:https';
 import {isIP} from 'node:net';
 import {
-  IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL,
-  imageReadErrorResponse, imageReadFailure, imageReadFailureCode, imageReadSuccess,
+  IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL, IMAGE_EDIT_PROTOCOL, MAX_REQUEST_BYTES,
+  hasEditableText, imageReadErrorResponse, imageReadFailure, imageReadFailureCode, imageReadSuccess,
   parseImageReadRequest, positiveInteger, validateImageReadPrincipal,
 } from '../../src/image-read-connection.js';
 
 const PATH = '/v1/read';
-const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 async function send(response, envelope, timeoutMs, socket, onSocketClose) {
@@ -109,7 +108,7 @@ function abortable(work, signal) {
 // deployment. This host never installs data, issues grants or follows a ref.
 async function createImageReadService({
   adapter, imageId, objectReadBlockId, authenticateRequest, authorityForIdentity,
-  observationBlockId, principalForAuthority,
+  observationBlockId, principalForAuthority, textSlotEdit,
   tls = null, operationTimeoutMs = 10_000, responseTimeoutMs = 2_000, drainTimeoutMs = 2_000, maxPending = 16,
 } = {}) {
   if (!adapter || typeof adapter.readProject !== 'function' || typeof adapter.bindObjectRead !== 'function') {
@@ -126,11 +125,24 @@ async function createImageReadService({
       || typeof principalForAuthority !== 'function' || typeof adapter.bindObservation !== 'function')) {
     throw new TypeError('Authenticated read service requires an installed observation binding and trusted principal provider');
   }
+  const textSlotEditing = textSlotEdit !== undefined;
+  if (textSlotEditing && (!authenticatedSession || !textSlotEdit
+      || Object.keys(textSlotEdit).length !== 2
+      || !Object.hasOwn(textSlotEdit, 'objectId') || !Object.hasOwn(textSlotEdit, 'blockId')
+      || typeof textSlotEdit.objectId !== 'string' || !textSlotEdit.objectId
+      || typeof textSlotEdit.blockId !== 'string' || !textSlotEdit.blockId
+      || typeof adapter.bindTextSlotMutation !== 'function')) {
+    throw new TypeError('Text-slot editing requires an authenticated service and one installed object/Block binding');
+  }
+  const editObjectId = textSlotEdit?.objectId;
+  const editBlockId = textSlotEdit?.blockId;
   for (const [name, value] of Object.entries({operationTimeoutMs, responseTimeoutMs, drainTimeoutMs, maxPending})) {
     positiveInteger(value, name);
   }
   const objectReader = await adapter.bindObjectRead({imageId, blockId: objectReadBlockId});
   const observer = authenticatedSession ? await adapter.bindObservation({imageId, blockId: observationBlockId}) : null;
+  const mutation = textSlotEditing ? await adapter.bindTextSlotMutation({imageId, blockId: editBlockId}) : null;
+  const editableSlot = mutation?.writableSlots[0];
   const pending = new Set();
   const responses = new Set();
   const sockets = new Map();
@@ -192,7 +204,8 @@ async function createImageReadService({
     try {
       const raw = await readBody(request, controller.signal);
       if (authenticatedSession && raw?.protocol === IMAGE_SESSION_PROTOCOL) protocol = IMAGE_SESSION_PROTOCOL;
-      const input = parseImageReadRequest(raw, imageId, {authenticatedSession});
+      if (textSlotEditing && raw?.protocol === IMAGE_EDIT_PROTOCOL) protocol = IMAGE_EDIT_PROTOCOL;
+      const input = parseImageReadRequest(raw, imageId, {authenticatedSession, textSlotEditing});
       if (controller.signal.aborted) throw controller.signal.reason;
       if (closing) throw imageReadFailure('CLOSED');
       if (pending.size >= maxPending) {
@@ -214,15 +227,54 @@ async function createImageReadService({
         const authority = await authorityForIdentity(identity, {signal: controller.signal});
         checkLive();
         let principal;
-        if (protocol === IMAGE_SESSION_PROTOCOL) {
+        if (protocol !== IMAGE_READ_PROTOCOL) {
           principal = await principalForAuthority(authority, {signal: controller.signal});
           checkLive();
           validateImageReadPrincipal(principal);
         }
-        const result = input.operation === 'session' ? null
-          : input.operation === 'observe' ? await observer.pull({afterCursor: input.afterCursor, authority})
-            : input.operation === 'project' ? await adapter.readProject({imageId, projectId: input.projectId, authority})
-              : await objectReader.read({objectId: input.objectId, authority});
+        let result;
+        switch (input.operation) {
+          case 'session':
+            result = null;
+            break;
+          case 'observe':
+            result = await observer.pull({afterCursor: input.afterCursor, authority});
+            break;
+          case 'project':
+            result = await adapter.readProject({imageId, projectId: input.projectId, authority});
+            break;
+          case 'object': {
+            const record = await objectReader.read({objectId: input.objectId, authority});
+            result = record;
+            if (protocol === IMAGE_EDIT_PROTOCOL) {
+              const applicable = input.objectId === editObjectId
+                && hasEditableText(record, editableSlot);
+              result = {record, editableSlot: applicable ? editableSlot : null};
+            }
+            break;
+          }
+          case 'edit-text-slot': {
+            if (input.expectedPrincipal !== principal) return failure('AUTHENTICATION');
+            if (input.objectId !== editObjectId || input.slot !== editableSlot) return failure('DENIED');
+            const shown = await objectReader.read({objectId: editObjectId, authority});
+            checkLive();
+            if (!hasEditableText(shown, editableSlot)) return failure('DENIED');
+            try {
+              if (shown.versionToken !== input.versionToken) {
+                await mutation.rejectMismatchedVersion({objectId: editObjectId, versionToken: input.versionToken, authority});
+                return failure('FAILED');
+              }
+              await mutation.mutate({subject: {kind: 'ref', imageId, objectId: editObjectId},
+                field: {slot: editableSlot}, text: input.text, versionToken: input.versionToken, authority});
+            } catch (error) {
+              // Only the admitted mutation lane can report a stale displayed token.
+              if (error?.name === 'ObjectMutationConflictError') return failure('CONFLICT');
+              throw error;
+            }
+            result = null;
+            break;
+          }
+        }
         checkLive();
         return imageReadSuccess(result, {protocol, principal});
       });
@@ -236,7 +288,7 @@ async function createImageReadService({
         : imageReadFailureCode(error)
           ?? (error?.name === 'AuthorityError' ? 'DENIED'
             : error?.code === 'OBJECT_NOT_FOUND' ? 'NOT_FOUND' : 'FAILED');
-      await sendResponse(failure(code));
+      await sendResponse(failure(code === 'CONFLICT' ? 'FAILED' : code));
     } finally {
       clearTimeout(timer);
       response.off('close', disconnected);
