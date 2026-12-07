@@ -5,6 +5,7 @@ import {createCompositor} from '../src/compositor.js';
 import {createFakeRendererAdapter} from '../src/fake-renderer-adapter.js';
 import {RendererResourceLostError} from '../src/renderer-errors.js';
 import {Session} from '../src/model.js';
+import {controlledObservation} from './support/controlled-observation.js';
 import {createSessionThemeLifecycle} from '../src/session-theme-lifecycle.js';
 import {createThemeResolver} from '../src/theme-resolver.js';
 
@@ -447,21 +448,16 @@ test('3zx Session close aborts and retires Theme following while an admitted ren
     indexed: tokens.map(token => ref(token.path)), versionToken: 'opaque'});
   const authority = {opaque: 'session-specific authority'};
   let signal;
-  let waiter;
   let retired = false;
   const requests = [];
   const resolver = createThemeResolver({
     async readObject(request) { requests.push(request); return records.get(request.objectId); },
-    async observePull(request) { requests.push(request); return {events: [], cursor: 'opaque:anchor'}; },
-    observe(_imageId, options) {
-      signal = options.signal;
-      requests.push(options);
-      return {[Symbol.asyncIterator]() { return {
-        next() { return new Promise(resolve => { waiter = resolve; }); },
-        return() { retired = true; waiter?.({done: true}); return Promise.resolve({done: true}); },
-      }; }};
-    },
   });
+  function openObservation(request) {
+    signal = request.signal;
+    requests.push({...request, authority, blockId: 'observe-binding'});
+    return controlledObservation(() => { retired = true; }).lease;
+  }
   const f = heldRenderer('createSurface', {effectBeforePause: false});
   const styles = [];
   const reports = [];
@@ -469,7 +465,7 @@ test('3zx Session close aborts and retires Theme following while an admitted ren
     rendererAdapter: {...f.adapter, setResolvedTokens(values) { styles.push(values); }},
     themeResolver: resolver, onThemeError(error) { reports.push(error); }});
   await lifecycle.start({selection: {kind: 'explicit', themeRef: ref('theme')}, authority,
-    blockId: 'read-binding', observationBlockId: 'observe-binding'});
+    blockId: 'read-binding', openObservation});
   const following = observe(lifecycle.done);
   f.arm();
   const opening = observe(lifecycle.compositor.openView(view('theme-held')));

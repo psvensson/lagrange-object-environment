@@ -1,8 +1,8 @@
 # 0017 — A remote read service composes existing authorized Images operations
 
-Status: accepted (Bead 6g7), amended by top.4 Slice A for explicit authenticated
-session and observation transport and by 8mf.1 for a server-bound text edit. Native Session/live-follow adoption remains
-top.4 B/C.
+Accepted in Bead 6g7. Subsequent amendments cover authenticated sessions and
+observation (top.4 A), bound Theme observation (top.4 B1), and the explicitly
+enabled single-object text edit (8mf.1).
 
 ## Context
 
@@ -113,6 +113,12 @@ final outcome.
 The local adapter's `bindObservation({imageId, blockId})` returns a frozen,
 host-owned pull handle over the public observation binding. The HTTP host supplies
 that handle only the cursor and the actual authority selected for this request.
+Server pre-listen admission retains the full public parser/interface validation.
+The local lease path instead shares the immutable target/representation check
+and admits through its acknowledged authorized anchor, letting the actual Images
+executor validate the descriptor and ABI. This works through the pinned Node
+and portable public entrypoints without reproducing the ABI or relaxing the
+server contract. Bound pulls verify the prepared activation's target before dispatch.
 Observation remains metadata-only invalidation, followed by fresh authorized
 reads; receiving an event does not confer authority or certify a write's completion.
 
@@ -126,6 +132,11 @@ contract: at most three pending or active leases, with at most 256 queued events
 and 256 KiB of metadata per lease. Overflow fails the slow lease; it neither drops
 events silently nor stalls other leases. No cross-connection or cross-principal
 feed registry is introduced.
+
+ThemeResolver acquires through the same per-follow port in both compositions.
+A local host binds the actual Images authority and observation Block. A remote
+host passes the authenticated adapter's opener directly. The resolver acquires
+before the first Theme read, then uses the lease for metadata invalidation.
 
 The connection permits one observation dispatch at a time in addition to its
 ordinary pending-request bound. That slot remains held until the actual transport
