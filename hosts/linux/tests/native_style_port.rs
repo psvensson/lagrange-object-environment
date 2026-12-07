@@ -4,8 +4,8 @@
 use gtk4::prelude::*;
 use lagrange_host_linux::{
     images_composition::public_entry_loader::PublicEntryCompositionLoader,
-    js_env::{actor::{JsEnvActor, ShutdownOutcome}, native_style_port::{install_native_style_control, NativeStylePortError},
-        renderer_port::{install_renderer_adapter, RendererPortHost, RendererPortTx}},
+    js_env::{actor::{JsEnvActor, ShutdownOutcome}, native_style_port::{install_native_style_control, install_native_style_with_receipts, NativeStylePortError},
+        renderer_port::{install_renderer_with_realizations, RendererPortHost, RendererPortTx}},
     linux_adapter::RendererAdapterOps,
     native_viewer::environment_loader,
 };
@@ -24,8 +24,8 @@ fn host() -> (RendererPortHost, RendererPortTx) {
 fn install(rt: &tokio::runtime::Runtime, actor: &JsEnvActor, tx: RendererPortTx) {
     bounded(rt, actor.with_context(move |ctx| {
         let style = tx.style_control();
-        install_renderer_adapter(ctx, tx, "rendererAdapter")?;
-        install_native_style_control(ctx, style, "nativeStyle")
+        install_renderer_with_realizations(ctx, tx, "rendererAdapter", Some("epochFor"))?;
+        install_native_style_with_receipts(ctx, style, "nativeStyle", Some("styleClosed"))
     })).unwrap();
     let stock: Value = serde_json::from_str(include_str!("../../../test/fixtures/theme/stock-tokens.json")).unwrap();
     let derived: Value = serde_json::from_str(include_str!("../../../test/fixtures/theme/derived-tokens.json")).unwrap();
@@ -232,6 +232,28 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
     assert!(pane.parent.first_child().is_none());
     drop(pane);
 
+    // A GTK gesture that passed the host's dequeue check can still cross
+    // guest-side detach. Check the concrete acknowledgment even when the
+    // replacement uses the very same descriptor object on the same handle.
+    {
+        let (mut owner, tx) = host();
+        let actor = JsEnvActor::spawn(environment_loader()).unwrap();
+        install(&rt, &actor, tx);
+        run(&rt, &actor, &mut owner, OPEN);
+        start(&rt, &actor, "globalThis.descriptor = compositor.liveView('pane').presentationDescriptor;");
+        let initial = query(&rt, &actor, "epochFor(handle, descriptor)");
+        assert!(initial.as_str().unwrap().parse::<u64>().is_ok());
+        assert_eq!(query(&rt, &actor, "epochFor(handle, {...descriptor})"), Value::Null);
+        start(&rt, &actor, "globalThis.replacing = compositor.presentOn('pane', descriptor);");
+        assert_eq!(query(&rt, &actor, "compositor.liveView('pane').presentationDescriptor === descriptor"), true);
+        assert_eq!(query(&rt, &actor, "epochFor(handle, descriptor)"), Value::Null,
+            "detaching revokes the captured GTK gesture before its work reaches GTK");
+        let replacement = run(&rt, &actor, &mut owner, "replacing.then(()=>epochFor(handle, descriptor))");
+        assert_ne!(replacement, initial);
+        assert!(replacement.as_str().unwrap().parse::<u64>().is_ok());
+        stop(&rt, actor, &mut owner);
+    }
+
     // Queued apply AND queued withdrawal: guest retirement and the host's
     // immediate fence settle without a GTK pump, and late dequeue has no effect.
     for withdraw in [false, true] {
@@ -247,6 +269,9 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
                 assert_eq!(query(&rt, &actor, "nativeStyle.retire().then(()=>true)"), true);
             } else { owner.retire_styles(); }
             assert_eq!(query(&rt, &actor, "held"), "closed");
+            assert_eq!(query(&rt, &actor, r#"(nativeStyle.setResolvedTokens(stock).then(() => null, error =>
+                [styleClosed(error), styleClosed(Object.assign(new Error(error.message), {name:error.name, code:error.code}))]))"#),
+                json!([true, false]));
             assert_eq!(query(&rt, &actor, "nativeStyle.setResolvedTokens(stock).then(()=>'wrong', e=>e.code)"), "closed");
             owner.pump();
             assert_eq!(owner.adapter().gtk_foreground_rgb(&handle).unwrap(), Some((240, 243, 247)));

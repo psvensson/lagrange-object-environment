@@ -18,6 +18,8 @@ import {Presentation} from './model.js';
 const PROJECT_SUBJECT_KIND = 'project';
 const PROJECT_PRESENTATION_KIND = 'project';
 const PROJECT_VIEW_ID = 'project-view';
+const recoverableProjectReceipts = new WeakSet();
+export const projectFollowCanRecover = attempt => recoverableProjectReceipts.has(attempt.done);
 const GENERATION_CANCELLED = Symbol('ProjectBrowser generation cancelled');
 
 class ProjectPresentationError extends Error {
@@ -366,6 +368,7 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
       return Object.freeze({viewId: PROJECT_VIEW_ID, presentationDescriptor: descriptor, failures});
     } catch (error) {
       if (generation === current) clearProjectToken();
+      if (signal.aborted && compositor.refusedByDestruction?.(error)) return null;
       current.fail?.(error, operation);
       throw error;
     }
@@ -427,19 +430,21 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
     const required = requireProjectSubject(subject);
     if (live !== undefined) validateLive(live);
     const previous = generation;
+    const retainView = live !== undefined && previous?.signal.aborted && projectViewOpen && !queuedViewClose
+      && sameProjectSubject(activeSubject, required) && compositor.liveView(PROJECT_VIEW_ID) !== null;
     previous?.reserveRetirement?.();
-    activeSubject = null;
+    if (!retainView) activeSubject = null;
     clearProjectToken();
     closure = null;
     const current = generation = newGeneration();
-    const viewClosed = scheduleViewClose();
+    const viewClosed = retainView ? null : scheduleViewClose();
 
     function openInLane(acquire, operation) {
       return enqueue(async () => {
         await viewClosed;
         await waitForRetirements(current.signal);
         if (acquire) await whileActive(current.signal, acquire);
-        return readAndPresent(current, required, authority, viewDescriptor, operation);
+        return readAndPresent(current, required, authority, retainView ? undefined : viewDescriptor, operation);
       }, current, operation);
     }
     // Publish the replacement and enqueue its work before retiring the old
@@ -597,6 +602,7 @@ function createProjectBrowser({adapter, presentationRegistry, compositor} = {}) 
           if (admitted.source !== operation && admitted.source !== failure?.source) errors.push(error);
         }
       }
+      if (failure && errors.length === 1) recoverableProjectReceipts.add(done);
       if (errors.length === 1) throw errors[0];
       if (errors.length) throw new AggregateError(errors, 'Project observation and retirement failed', {cause: errors[0]});
     }

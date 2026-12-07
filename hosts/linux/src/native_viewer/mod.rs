@@ -45,6 +45,7 @@ pub fn environment_loader() -> EmbeddedLoader {
             include_str!("../../../../src/object-presentation-providers.js"),
         )
         .with_module("compositor", include_str!("../../../../src/compositor.js"))
+        .with_module("session-theme-lifecycle", include_str!("../../../../src/session-theme-lifecycle.js"))
         .with_module("theme-layout", include_str!("../../../../src/theme-layout.js"))
         .with_module("theme-resolver", include_str!("../../../../src/theme-resolver.js"))
         .with_module(
