@@ -17,6 +17,7 @@ const QUEUE_LIMIT: usize = 32;
 #[serde(rename_all = "camelCase")]
 pub struct Locator {
     pub live: bool,
+    pub edit_text: bool,
     pub image_id: String,
     pub project_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,9 +64,35 @@ struct NavigationState {
     can_forward: bool,
 }
 #[derive(Clone, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum EditStatus {
+    Available,
+    Confirmed,
+    ConfirmedReadFailed,
+    RefreshOriginal,
+    Denied,
+    Conflict,
+    ConflictReadFailed,
+    Uncertain,
+}
+impl EditStatus {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::RefreshOriginal => "Editing paused · Return to the edited object and Refresh",
+            Self::Available => "Connected · Text editing",
+            Self::Confirmed => "Edit accepted · Current value reread",
+            Self::ConfirmedReadFailed => "Edit accepted · Refresh to read the current value",
+            Self::Denied => "Edit denied",
+            Self::Conflict => "Edit conflicted · Current value reread",
+            Self::ConflictReadFailed => "Edit conflicted · Refresh to read the current value",
+            Self::Uncertain => "Edit outcome unknown · Refresh before editing again",
+        }
+    }
+}
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum OperationResult {
-    Ready { handles: Handles, navigation: NavigationState },
+    Ready { handles: Handles, navigation: NavigationState, edit: Option<EditStatus> },
     ThemeFailed,
     ReadFailed,
     Terminal,
@@ -406,7 +433,7 @@ impl Viewer {
         if self.closing || projection.revision < self.revision { return; }
         self.revision = projection.revision;
         match projection.result {
-            OperationResult::Ready { handles, navigation } => {
+            OperationResult::Ready { handles, navigation, edit } => {
                 let mounted = self
                     .renderer
                     .adapter()
@@ -433,7 +460,7 @@ impl Viewer {
                 ));
                 self.project.set_sensitive(true);
                 self.inspector.set_sensitive(true);
-                if !self.busy { self.status.set_text("Connected · Read only"); }
+                if !self.busy { self.status.set_text(edit.as_ref().map_or("Connected · Read only", EditStatus::message)); }
             }
             failure @ (OperationResult::ThemeFailed | OperationResult::ReadFailed) => {
                 self.ready = false;

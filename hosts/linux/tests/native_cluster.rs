@@ -67,6 +67,7 @@ fn real_cluster_native_navigation() {
     .unwrap();
     let locator = Locator {
         live: false,
+        edit_text: false,
         image_id: "native-cluster-demo".into(),
         project_id: "integration".into(),
         member_key: None,

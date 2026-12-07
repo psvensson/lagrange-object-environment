@@ -7,10 +7,12 @@ import {createSessionThemeLifecycle, nativeThemeCanRecover} from 'session-theme-
 import {createCompositor} from 'compositor';
 import {createEnvironmentShell, selectedFollowCanRecover} from 'environment-shell';
 import {createObjectNavigator} from 'object-navigator';
+import {createNativeTextEditor, nativeTextCommand} from 'native/text-edit';
+import {createCommandRouter} from 'command-router';
 import {createCommandRegistry} from 'command-registry';
 import {createPresentationRegistry} from 'presentation-registry';
 import {createSelectionModel} from 'selection-model';
-import {createObjectInspectorProvider, createUnavailableRefProvider, createUnauthorizedRefProvider} from 'object-presentation-providers';
+import {createObjectInspectorProvider, createTextSlotMutationCommand, createUnavailableRefProvider, createUnauthorizedRefProvider} from 'object-presentation-providers';
 import {createProjectBrowser, createProjectSubject, createProjectPresentationProvider, projectFollowCanRecover} from 'project-browser';
 import {createThemeResolver} from 'theme-resolver';
 import {RendererResourceLostError} from 'renderer-errors';
@@ -18,22 +20,23 @@ import {referencesOfValue} from 'portable-runtime';
 import {createNativeReadRequest} from 'native/read-transport';
 
 export function createNativeViewer(options) {
-  const {live = false, imageId} = options;
-  const connection = createImageReadConnection({request:createNativeReadRequest(), imageId, authenticatedSession:live});
+  const {live = false, editText = false, imageId} = options;
+  const connection = createImageReadConnection({request:createNativeReadRequest(), imageId, authenticatedSession:live, textSlotEditing:editText});
   const adapter = createRemoteImageClientAdapter({connection});
   const themes = createThemeResolver({readObject: request => adapter.readObject(request)});
   if (live) return createLiveViewer({...options, connection, adapter, themes});
   return createStaticViewer({...options, connection, adapter, themes});
 }
 
-function createPanes(adapter, compositor) {
+function createPanes(adapter, compositor, editorOptions) {
+  const commands = createCommandRegistry();
   const presentations = createPresentationRegistry();
   presentations.register(createProjectPresentationProvider());
   presentations.register(createObjectInspectorProvider());
   presentations.register(createUnavailableRefProvider());
   presentations.register(createUnauthorizedRefProvider());
   const navigator = createObjectNavigator({adapter, presentationRegistry:presentations,
-    commandRegistry:createCommandRegistry(), referencesOfValue});
+    commandRegistry:commands, referencesOfValue});
   const shell = createEnvironmentShell({navigator, selectionModel:createSelectionModel(), compositor,
     writableSlots:adapter.writableSlots});
   const browser = createProjectBrowser({adapter, presentationRegistry:presentations, compositor});
@@ -47,7 +50,14 @@ function createPanes(adapter, compositor) {
   });
   const handles = () => ({project:compositor.surfaceHandleForView(browser.viewId),
     inspector:compositor.surfaceHandleForView(shell.inspectorViewId)});
-  const ready = () => ({kind:'ready', handles:handles(), navigation:shell.navigationState()});
+  let editor;
+  if (editorOptions) {
+    commands.register(createTextSlotMutationCommand({id:nativeTextCommand, title:'Edit text', mutation:adapter.textSlotMutation}));
+    const commandRouter = createCommandRouter({compositor, commandRegistry:commands, dispatch:adapter.dispatch,
+      authorityProvider:() => null});
+    editor = createNativeTextEditor({shell, compositor, commandRouter, ...editorOptions});
+  }
+  const ready = () => ({...(editor ? {edit:editor.status()} : {}), kind:'ready', handles:handles(), navigation:shell.navigationState()});
   function readFailure(error) {
     if (error instanceof RendererResourceLostError) throw error;
     return {kind:'read-failed'};
@@ -65,7 +75,7 @@ function createPanes(adapter, compositor) {
         presentationDescriptor:{kind:'inspector',subject:null,parameters:{fields:{},references:[]}}});
     }
   }
-  return {shell, browser, handles, ready, readFailure, openInspector, performActivation, unsubscribe};
+  return {shell, browser, editor, handles, ready, readFailure, openInspector, performActivation, unsubscribe};
 }
 
 function createStaticViewer({rendererAdapter, nativeStyle, adapter, connection, themes, imageId, projectId, memberKey}) {
@@ -143,7 +153,7 @@ function createStaticViewer({rendererAdapter, nativeStyle, adapter, connection, 
 // An authenticated Session owns one renderer and one connection. Each semantic
 // owner supplies a separate retirement receipt for its lease on the shared feed.
 function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, memberKey,
-  connection, adapter, themes, epochFor, publishStatus, hostClosing, isStyleRetirementRefusal}) {
+  connection, adapter, themes, epochFor, publishStatus, hostClosing, isStyleRetirementRefusal, editText}) {
   const subject = createProjectSubject({imageId, projectId});
   const attempts = new Map();
   const foregroundDrains = new Set(), foregroundErrors = [];
@@ -223,7 +233,8 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
         const theme = attempts.get('theme-failed');
         if (theme && !ending()) { theme.failed = true; changed(); }
       }});
-    panes = createPanes(adapter, lifecycle.compositor);
+    panes = createPanes(adapter, lifecycle.compositor, editText ? {epochFor,
+      canAct:() => !ending() && admitted && result()?.kind === 'ready'} : null);
   }
   const themeKind = 'theme-failed';
   // Project and selected failures have separate attempt custody but one public
@@ -253,6 +264,7 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
   }
   async function activateCurrent(handle, intent, epoch) {
     if (!epoch || !admitted || result()?.kind !== 'ready') return null;
+    if (intent?.kind === 'edit-field') return panes.editor?.activate(handle, intent, epoch);
     return panes.performActivation(handle, intent, descriptor =>
       !ending() && admitted && result()?.kind === 'ready' && epochFor(handle, descriptor) === epoch);
   }
@@ -284,13 +296,16 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
       // generation's actual done receipt, even when close interrupts presentOn.
       } else await panes.browser.refresh();
       if (ending() || terminal) return current;
+      let selectedRead;
       if (!selection || selection.failed) {
         await stop(selection);
         if (ending() || terminal) return current;
         await waitReady(watch('selection', live => panes.shell.followSelected(live), selectedFollowCanRecover));
-      } else await foreground(() => panes.shell.inspectSelected());
+        if (panes.editor?.needsRefresh()) selectedRead = await foreground(() => panes.shell.inspectSelected());
+      } else selectedRead = await foreground(() => panes.shell.inspectSelected());
       if (ending() || terminal) return current;
       admitted = true;
+      panes.editor?.refreshed(selectedRead);
       if (pendingMember !== undefined && result()?.kind === 'ready') {
         const handle = panes.handles().project;
         const descriptor = lifecycle.compositor.viewForSurfaceHandle(handle)?.presentationDescriptor;

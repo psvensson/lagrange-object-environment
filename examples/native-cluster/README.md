@@ -42,8 +42,7 @@ same inspector navigation as application objects.
 Startup and explicit Refresh resolve the actual catalog through authorized reads
 and await native styling before readiness. No member is selected automatically.
 A missing, denied or malformed Theme withdraws styling, reports a fixed nonready
-status and allows Refresh to retry. Server changes become visible on explicit
-Refresh; remote following, profile selection and user edits are separate work.
+status and allows Refresh to retry. The default viewer displays changes on Refresh. The live viewer follows server changes.
 This appearance applies to semantic tool panes, not unrelated desktop chrome.
 The launcher creates a fresh image. A future retained reopening path must not
 reinstall this derived default or reset customization.
@@ -114,6 +113,38 @@ npm run demo:native -- \
   --images-checkout /absolute/path/to/lagrange-images \
   --native-binary /absolute/path/to/lagrange-host-linux
 ```
+
+### Edit the parsed YAXO text
+
+Add `--application yaxo` to the source launch command above. The seed installs the
+pinned Cuis application, parses `<note lang="en"><to>Tove</to></note>` and exposes
+its text node as the Project member `application/text`. The launcher opens
+that member with the editor credential. Replace `Tove` in the GTK field and
+press Enter. A successful edit rereads the image value. A conflict rereads the
+winner. If the result is uncertain, return to that text node and click Refresh
+before choosing whether to submit another edit.
+
+To watch the same object from a second process, set `ENDPOINT` to the origin
+shown in the first window and `RUN_DIRECTORY` to the private directory printed
+by the launcher. Run this while the first window is open.
+
+```sh
+/absolute/path/to/lagrange-host-linux view --live \
+  --endpoint "$ENDPOINT" --image native-cluster-demo --project integration \
+  --credential-file "$RUN_DIRECTORY/credential" --member application/text
+```
+
+The second window follows edits automatically under the read-only operator
+credential. Close it before closing the original demo. The standalone
+`Native live observation` workflow exercises the two YAXO GTK Sessions against real
+Images on SQLite. The `native-source-yaxo-edit` job runs the same actions after
+three source processes form and the seed finishes provisioning.
+
+The first successful two-window source run used candidate `df97a34`. It completed
+in 20 minutes 50 seconds. The independent seed snapshots recorded the parsed
+text getter changing from `Tove` at frontier 4402 to `Final` at frontier 4407.
+The two GTK Sessions and the source cohort closed cleanly.
+[Source run and retained evidence](https://github.com/psvensson/lagrange-object-environment/actions/runs/47767115224/job/146454736788)
 
 Use the actual machine name as `--host-id`; it is retained as `physicalHostId`.
 The `local-research` profile places all three processes on that one physical
