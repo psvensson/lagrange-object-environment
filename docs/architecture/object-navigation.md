@@ -60,7 +60,7 @@ by `UnsupportedNavigationTargetError` before mutation or a read. The lower
 ## One lane and current tokens
 
 Public selection, Refresh, Back/Forward, workspace opening, observation rereads
-and deferred observation drains enter the existing `rereadLane` once. Private
+and deferred observation drains enter one inspector lane in arrival order. Private
 already-admitted helpers never call a public queued method. Edit dispatch and
 its success/error callbacks, and delegated semantic activation callbacks, remain
 outside this lane because they may await a shell reread. Rejected work does not
@@ -94,7 +94,8 @@ Matching changes trigger fresh reads. The update callback receives the actual
 admitted descriptor and original change while the descriptor is still current.
 
 Stop, replacement and external cancellation fence the generation immediately.
-A held navigator read gives up the lane and its original paired token. A read
+A queued follow is removed from the lane even while foreground work remains
+held. A held follow navigator read gives up the lane and its original paired token. A read
 deferred behind an edit has yet to acquire the token and leaves it usable.
 A late lower result has no effect on a subsequent selection. An admitted
 renderer operation or callback runs to settlement. `stop()` returns `done`,

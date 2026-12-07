@@ -629,13 +629,13 @@ async function setup({imageId, ids}) {
   };
 
   session.teardown = async () => {
-    try {
-      await session.unfollow();
-    } finally {
-      session.unsubscribeIntents?.();
-      await compositor.destroy();
-      await runtime.close();
+    const errors = [];
+    for (const release of [() => session.unfollow(), () => session.unsubscribeIntents?.(),
+      () => compositor.destroy(), () => runtime.close()]) {
+      try { await release(); } catch (error) { errors.push(error); }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'Failed to close native acceptance session', {cause: errors[0]});
     return {destroyed: true};
   };
 

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import {getEventListeners} from 'node:events';
+import {createHook} from 'node:async_hooks';
 import {selectedObservation as feed} from './support/selected-observation.js';
 import assert from 'node:assert/strict';
 import {createEnvironmentShell, UnsupportedNavigationTargetError} from '../src/environment-shell.js';
@@ -1098,4 +1099,100 @@ test('selected follow refuses malformed lease handoffs before ready and attempts
     assert.equal(getEventListeners(external.signal, 'abort').length, 0);
     assert.equal(stops, ['absent', 'stop'].includes(defect) ? 0 : 1);
   }
+});
+
+test('a follow started reentrantly by the previous stop owns selection delivery', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a'));
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const original = feed(), middle = feed(), newest = feed();
+  let nested, middleOpens = 0, updates = 0;
+  const first = h.follow({async openObservation({signal}) {
+    signal.addEventListener('abort', () => {
+      nested = h.follow({openObservation: newest.openObservation, onUpdate: () => { updates++; }});
+    }, {once: true});
+    return original.openObservation();
+  }});
+  await first.ready;
+  const replaced = h.follow({openObservation: () => { middleOpens++; return middle.openObservation(); }});
+  await nested.ready;
+  await first.done;
+  assert.equal(middleOpens, 0, 'a superseded opener never acquired a second live lease');
+  await assert.rejects(replaced.ready, {name: 'AbortError'});
+  await replaced.done;
+  newest.push({objectId: 'a'});
+  await turn();
+  assert.equal(updates, 1);
+  assert.equal(original.stops, 1);
+  await nested.stop();
+  assert.equal(newest.stops, 1);
+});
+
+test('abort at the edit barrier handoff retires startup before the held edit settles', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a'));
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const entered = h.gate(), release = h.gate();
+  h.editWith(async () => { entered.resolve(); await release.promise; });
+  const editing = h.edit();
+  await entered.promise;
+  // Sweep consecutive microtasks of the lease -> lane -> edit wait handoff.
+  // The edit stays held throughout, so it cannot hide a missed abort wakeup.
+  for (let delay = 0; delay < 32; delay++) {
+    const external = new AbortController();
+    const changes = feed();
+    const follow = h.follow({signal: external.signal, openObservation() {
+      function abortAfter(n) {
+        if (n === 0) external.abort();
+        else queueMicrotask(() => abortAfter(n - 1));
+      }
+      abortAfter(delay);
+      return changes.openObservation();
+    }});
+    let retired = false;
+    follow.done.then(() => { retired = true; });
+    await turn();
+    assert.equal(retired, true, 'missed startup cancellation at microtask ' + delay);
+    await assert.rejects(follow.ready, {name: 'AbortError'});
+    assert.equal(changes.stops, 1);
+  }
+  release.resolve();
+  await editing;
+});
+
+test('retired follow admissions release bounded lane state while foreground navigation is still held', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a'));
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const entered = h.gate(), release = h.gate();
+  h.readWith(async request => {
+    if (request.blockId === 'foreground') { entered.resolve(); await release.promise; }
+    return h.normalRead(request);
+  });
+  const foreground = h.shell.inspectSelected({readBlockId: 'foreground'});
+  await entered.promise;
+  const left = h.shell.inspectSelected({readBlockId: 'first queued navigation'});
+  const pending = new Set();
+  const hooks = createHook({init(id, type) { if (type === 'PROMISE') pending.add(id); },
+    promiseResolve(id) { pending.delete(id); }});
+  async function retireQueued(i) {
+    const follow = h.follow({openObservation: feed().openObservation, authority: {i}, readBlockId: 'withdrawn'});
+    await turn();
+    await follow.stop();
+    await turn();
+  }
+  try {
+    hooks.enable();
+    await retireQueued(0);
+    const baseline = pending.size;
+    for (let i = 1; i <= 32; i++) await retireQueued(i);
+    assert.ok(pending.size <= baseline + 2, 'retired lane promises grew from ' + baseline + ' to ' + pending.size);
+  } finally { hooks.disable(); }
+  const right = h.shell.inspectSelected({readBlockId: 'last queued navigation'});
+  release.resolve();
+  await Promise.all([foreground, left, right]);
+  assert.deepEqual(h.reads.slice(-3).map(r => r.blockId), ['foreground', 'first queued navigation', 'last queued navigation']);
 });
