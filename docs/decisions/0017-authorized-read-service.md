@@ -136,6 +136,8 @@ ThemeResolver acquires through the same per-follow port in both compositions.
 A local host binds the actual Images authority and observation Block. A remote
 host passes the authenticated adapter's opener directly. The resolver acquires
 before the first Theme read, then uses the lease for metadata invalidation.
+A live Project generation uses this same bound port before its first Project read.
+ProjectBrowser rereads the canonical Project under its separately supplied read context.
 EnvironmentShell uses the same bound port for the selected object. Each matching
 change triggers an inspector reread under its separately supplied read context.
 

@@ -11,8 +11,7 @@ invalidation** (`{type, kind, objectId, cursor}` — identity + kind + opaque cu
 record payload, **never** a global revision), and state is re-read via the authorized `readObject`
 seam. Top.4 Slice A adds bounded fanout for an explicitly authenticated remote
 connection. Slice B1 adds private local leases and makes bound lease acquisition
-the live Theme port on both adapters. B3 uses this port for selected inspector
-objects. Native Session/follow adoption remains a later slice.
+the live Theme port on both adapters. ProjectBrowser uses the same port for Project generations, and EnvironmentShell uses it for the selected inspector object.
 
 ## Context
 
@@ -206,9 +205,7 @@ A true push/subscribe feed would be an image-level addition. Per ADR 0002 that i
 
 Slice A proves the binding, authenticated transport and bounded lease mechanics.
 B1 adopts the lease in ThemeResolver and browser Session Theme composition.
-B3 adopts the lease in EnvironmentShell for selected-object changes. Project
-adoption and the production native Session remain top.4 B2/C. A transport/feed result does not establish live GTK
-updates or real source-cluster observation.
+ProjectBrowser anchors before its first authorized browse and rereads on visible changes. EnvironmentShell anchors before observing the selected inspector. Native Session composition and live GTK updates require independent verification or real source-cluster observation.
 
 ## Alternatives considered
 
