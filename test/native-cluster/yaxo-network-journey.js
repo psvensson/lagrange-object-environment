@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createImageReadConnection} from '../../src/image-read-connection.js';
 import {IMAGE, PROJECT} from '../../examples/native-cluster/deployment.js';
+import {assertYaxoTextDelta} from './yaxo-edit-snapshot.js';
 
 function connect(endpoint, token, lifetime) {
   return createImageReadConnection({imageId: IMAGE, authenticatedSession: true, textSlotEditing: true,
@@ -59,17 +60,7 @@ export async function proveYaxoNetworkEdit({endpoint, observerToken, editorToken
     assert.equal(observed.record.slots[observed.editableSlot].value, 'Ada');
     assert.notEqual(observed.record.versionToken, change.versionToken);
     const after = await readAfter();
-    assert.equal(after.value.value, 'Ada');
-    assert.deepEqual(after.descriptor, before.descriptor);
-    assert.equal(after.frontier, before.frontier + 1);
-    for (const [name, record] of Object.entries(before.records)) {
-      if (name !== 'text') assert.deepEqual(after.records[name], record);
-    }
-    assert.deepEqual(after.records.text.slots, {...before.records.text.slots, [change.slot]: {kind: 'text', value: 'Ada'}});
-    const stable = ({slots, _version, updatedAt, ...properties}) => properties;
-    assert.deepEqual(stable(after.records.text), stable(before.records.text));
-    assert.ok(Date.parse(after.records.text.updatedAt) >= Date.parse(before.records.text.updatedAt));
-    assert.notEqual(after.records.text._version, before.records.text._version);
+    assertYaxoTextDelta(before, after, {slot: change.slot, text: change.text, commits: 1});
     return after;
   } finally { reader.close(); writer.close(); }
 }
