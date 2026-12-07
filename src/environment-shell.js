@@ -101,6 +101,23 @@ function toDescriptor(presentation, {kind = null} = {}) {
   };
 }
 
+const FOLLOW_STOPPED = Symbol('stopped selected follow');
+
+// Only waits which do not own a presentation or callback may detach. The
+// operation's eventual rejection is still observed after its caller retires.
+async function whileFollowing(signal, operation) {
+  if (signal.aborted) return FOLLOW_STOPPED;
+  let wake;
+  const stopped = new Promise(resolve => { wake = resolve; });
+  function abort() { wake(FOLLOW_STOPPED); }
+  signal.addEventListener('abort', abort, {once: true});
+  try {
+    return await Promise.race([stopped, operation()]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 function createEnvironmentShell({navigator, selectionModel, compositor, writableSlots = []}) {
   if (!navigator || typeof navigator.navigate !== 'function') {
     throw new TypeError('createEnvironmentShell requires an ObjectNavigator (navigate)');
@@ -199,23 +216,52 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
   //   overlapping edits on the SAME object are EXPECTED to conflict on the
   //   second's CAS (correct optimistic concurrency) — the count protects the
   //   TOKEN PAIRING, it does NOT serialize edits.
-  // rereadLane: the ONE inspector transition chain, including public navigation,
+  // The inspector lane orders all transitions, including public navigation,
   //   Refresh, follow reads and deferred drains. Internal helpers never enqueue.
   // deferredObservation: ONE pending follow read with its original ref/full key,
   //   authority, readBlockId and abort signal. A settling edit must not lend its
   //   context to that read. Error-settlement leaves recovery to the edit's own
   //   explicit reread callback, which is invoked outside this lane.
   let editInFlight = 0;
-  let rereadLane = Promise.resolve();
   let deferredObservation = null;
-  // Enqueue a reread onto the serialized lane; returns the lane's promise.
-  function enqueueReread(fn) {
-    const run = rereadLane.then(fn, fn); // run even if a prior reread rejected
-    rereadLane = run.catch(() => {}); // the lane itself never stays rejected
-    return run;
+  let laneActive = false;
+  const waitingReads = new Set();
+
+  function nextRead() {
+    const next = waitingReads.values().next();
+    if (next.done) {
+      laneActive = false;
+      return;
+    }
+    const start = next.value;
+    waitingReads.delete(start);
+    start();
   }
 
-  // A selected-object operation already admitted to rereadLane. Capture the
+  // One FIFO for every inspector transition. Before admission, a stopped
+  // follow can unlink its request, including the closure holding its read
+  // authority, even when a foreground operation never settles.
+  function enqueueReread(fn, signal = null) {
+    return new Promise((resolve, reject) => {
+      function cancel() {
+        waitingReads.delete(start);
+        resolve(FOLLOW_STOPPED);
+      }
+      function start() {
+        signal?.removeEventListener('abort', cancel);
+        Promise.resolve().then(fn).then(resolve, reject).then(nextRead);
+      }
+      if (signal?.aborted) { cancel(); return; }
+      signal?.addEventListener('abort', cancel, {once: true});
+      waitingReads.add(start);
+      if (!laneActive) {
+        laneActive = true;
+        Promise.resolve().then(nextRead);
+      }
+    });
+  }
+
+  // A selected-object operation already admitted to the lane. Capture the
   // displayed descriptor as well as selection: an external replacement during
   // the read must not be overwritten or inherit the old descriptor's token.
   async function readSelectedInLane(ref, {authority = null, readBlockId}, transition, signal = null) {
@@ -224,8 +270,14 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     const before = compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor;
     const stillSelected = () => !signal?.aborted
       && selectionKey(selectionModel.selectedSubject()) === key;
+    function revokeReadToken() {
+      if (previous?.key === key && inspectorTokenReceipt === previous) clearInspectorToken();
+    }
+    signal?.addEventListener('abort', revokeReadToken, {once: true});
     try {
-      const result = await navigator.navigate(ref, {authority, readBlockId});
+      const navigate = () => navigator.navigate(ref, {authority, readBlockId});
+      const result = signal ? await whileFollowing(signal, navigate) : await navigate();
+      if (signal?.aborted || result === FOLLOW_STOPPED) return null;
       if (!stillSelected()) {
         clearInspectorToken();
         return null;
@@ -237,6 +289,9 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
         return null;
       }
       const presentation = result.presentations[0];
+      if (signal && (presentation.subject?.objectId !== ref.objectId || presentation.subject.imageId !== ref.imageId)) {
+        throw new Error('Selected observation reread returned a different subject');
+      }
       const context = {...(presentation.context ?? {}), writable};
       const descriptor = toDescriptor({...presentation, context});
       // The old display may be edited while the read waits, but never while a
@@ -260,6 +315,8 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       clearInspectorToken();
       liveCurrentPresentation();
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', revokeReadToken);
     }
   }
 
@@ -339,85 +396,191 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     });
   }
 
+  let activeFollow = null;
   const DEFERRED_READ = Symbol('deferred inspector read');
-  function readFollowInLane(request) {
-    if (request.signal.aborted || selectionKey(selectionModel.selectedSubject()) !== request.key) return null;
-    if (editInFlight > 0) {
-      // A queued old read must not overwrite an invalidation accepted later.
-      deferredObservation ??= request;
-      return DEFERRED_READ;
-    }
-    return readSelectedInLane(request.ref, request, {mode: 'reread'}, request.signal);
-  }
+  const RETRY_STARTUP = Symbol('startup selection changed');
 
-  // The observation -> reread path. `observe(imageId, ...)` surfaces
-  // METADATA-ONLY invalidations {objectId, kind, cursor} for objects the caller
-  // may object/read (the authorized lane never surfaces an unreadable object).
-  // The shell owns the subscription LIFECYCLE: one observe iterator, FILTERED
-  // to the currently-selected identity; on a match, re-navigate the selected
-  // ref under per-call authority and presentOn the inspector. There is NO
-  // shadow UI-side copy of the object's state — an invalidation triggers a
-  // fresh authorized reread. Returns a stop() that aborts the subscription.
-  function followSelected({observe, imageId, authority, observationBlockId, readBlockId, onUpdate = null, onError = null, onDeferred = null, signal = null}) {
-    if (typeof observe !== 'function') {
-      throw new TypeError('followSelected requires an observe(imageId, options) function');
-    }
+  // The generation owns one image-wide lease. Selection, authorized reread
+  // and presentation still use the same inspector lane as navigation and edits.
+  function followSelected({openObservation, imageId, authority = null, readBlockId,
+    onUpdate = null, onError = null, onDeferred = null, signal = null} = {}) {
+    if (typeof openObservation !== 'function') throw new TypeError('followSelected requires a bound openObservation');
+
     const controller = new AbortController();
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener('abort', () => controller.abort(), {once: true});
+    const owned = controller.signal;
+    let lease, leaseDone, leaseRetirement, reporting, resumeStartup;
+    const drains = new Set();
+    const errors = [];
+    let acceptReady, rejectReady;
+    const ready = new Promise((resolve, reject) => { acceptReady = resolve; rejectReady = reject; });
+    ready.catch(() => {});
+
+    function wakeStartup() { resumeStartup?.(); }
+    function stopLease() {
+      if (!lease || leaseRetirement) return;
+      leaseRetirement = (async () => {
+        try {
+          if (typeof lease.stop === 'function') {
+            const stopped = lease.stop();
+            if (leaseDone) await stopped;
+            else Promise.resolve(stopped).catch(() => {}); // malformed handoff has no retirement contract
+          }
+        } catch (error) { errors.push(error); }
+        await leaseDone; // only an admitted lease owns a stable retirement receipt
+      })();
+      leaseRetirement.catch(() => {});
     }
-    (async () => {
-      try {
-        for await (const change of observe(imageId, {
-          authority, blockId: observationBlockId, signal: controller.signal, intervalMs: 0,
-        })) {
-          const selected = selectionModel.selectedSubject();
-          if (!selected) continue;
-          // Filter the image-wide feed to the selected identity (objectId +
-          // imageId, defense-in-depth against a broadened lane contract).
-          if (change?.objectId !== selected.objectId) continue;
-          if (typeof selected.imageId === 'string' && selected.imageId !== imageId) continue;
-          if (change?.imageId !== undefined && change.imageId !== imageId) continue;
-          const ref = navigationRef(selected);
-          const request = Object.freeze({
-            ref, key: selectionKey(ref), authority, readBlockId, signal: controller.signal,
-          });
-          // EDIT/OBSERVATION BARRIER (olm): if an edit is in flight, DEFER the
-          // reread (never drop it) until the edit settles. The deferred marker is
-          // one slot (the generator is self-serializing). The drain runs after the
-          // edit's success path as the follow's reread, preserving
-          // mutation -> observation -> reread.
-          if (editInFlight > 0) {
-            deferredObservation = request;
-            // Per-follow observability seam (NOT shell-level shared state): lets a
-            // test synchronize on the deferral deterministically. Fires only when
-            // an invalidation is actually deferred, never when it is merely absent.
-            if (onDeferred) onDeferred(change);
-            continue; // defer; the follow generator proceeds to the next event
-          }
-          // Re-navigate under per-call authority (a fresh authorized reread),
-          // serialized on the lane so it can't interleave with a deferred drain.
-          const descriptor = await enqueueReread(() => readFollowInLane(request));
-          // Consumer callbacks stay outside the lane: they may request a read.
-          if (descriptor === DEFERRED_READ) {
-            if (onDeferred) onDeferred(change);
-          } else if (descriptor !== null && onUpdate) {
-            onUpdate(descriptor, change);
-          }
+    function fence(reason) {
+      if (owned.aborted) return;
+      if (activeFollow === generation) activeFollow = null;
+      if (deferredObservation?.signal === owned) deferredObservation = null;
+      signal?.removeEventListener('abort', externalAbort);
+      controller.abort();
+      rejectReady(reason === FOLLOW_STOPPED ? owned.reason : reason);
+      wakeStartup();
+      stopLease();
+    }
+    function stop() { fence(FOLLOW_STOPPED); return done; }
+    function externalAbort() { stop(); }
+    function failed(error) {
+      errors.push(error);
+      if (owned.aborted) return;
+      fence(error);
+      if (onError) {
+        try { reporting = Promise.resolve(onError(error)); }
+        catch (reportError) { errors.push(reportError); }
+        reporting?.catch(() => {});
+      }
+    }
+    function selectedRef() {
+      const selected = selectionModel.selectedSubject();
+      if (!selected || (selected.imageId !== undefined && selected.imageId !== imageId)) return null;
+      return navigationRef(selected);
+    }
+    function requestFor(ref, change) {
+      return Object.freeze({ref, key: selectionKey(ref), authority, readBlockId, signal: owned, change, drain});
+    }
+    async function read(request = null) {
+      const descriptor = await enqueueReread(() => {
+        if (owned.aborted) return null;
+        if (!request) {
+          // Navigation ahead of startup may have changed what is on screen.
+          // Use the follow read context for the subject at admission.
+          const ref = selectedRef();
+          if (!ref) return null;
+          request = requestFor(ref, null);
         }
-      } catch (error) {
-        // An abort is a clean stop; anything else is a real follow failure —
-        // route it to the caller's onError rather than an unhandled rejection.
-        if (!controller.signal.aborted) {
-          if (onError) onError(error);
+        if (selectionKey(selectionModel.selectedSubject()) !== request.key) return null;
+        if (editInFlight > 0) {
+          // A read already queued when the edit started must not displace
+          // an invalidation that was accepted later.
+          if (request.change !== null) deferredObservation ??= request;
+          return DEFERRED_READ;
+        }
+        return readSelectedInLane(request.ref, request, {mode: 'reread'}, owned);
+      }, owned);
+      if (owned.aborted) return null;
+      if (!request) return null; // no matching selection at startup
+      if (request.change === null && (!descriptor || selectionKey(selectionModel.selectedSubject()) !== request.key)) {
+        return RETRY_STARTUP;
+      }
+      if (request.change !== null) {
+        if (descriptor === DEFERRED_READ) await onDeferred?.(request.change);
+        else if (descriptor && selectionKey(selectionModel.selectedSubject()) === request.key
+            && compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor === descriptor) {
+          await onUpdate?.(descriptor, request.change);
         }
       }
-    })();
-    return Object.freeze({
-      stop: () => controller.abort(),
-      signal: controller.signal,
-    });
+      return descriptor;
+    }
+    // A successful edit schedules its deferred request without inheriting
+    // either its read authority or its error channel. done joins this work.
+    function drain(request) {
+      if (owned.aborted) return;
+      const task = read(request).catch(failed);
+      drains.add(task);
+      task.then(() => drains.delete(task));
+    }
+    async function initialize() {
+      while (!owned.aborted) {
+        const descriptor = await read();
+        if (owned.aborted) return; // the abort wakeup may already have run
+        if (descriptor === RETRY_STARTUP) continue;
+        if (descriptor !== DEFERRED_READ) return;
+        if (editInFlight > 0) {
+          await new Promise(resolve => { resumeStartup = resolve; });
+          resumeStartup = null;
+        }
+      }
+    }
+    const unexpectedEnd = () => new Error('Selected observation ended unexpectedly');
+    async function run() {
+      if (owned.aborted) return;
+      let iterator;
+      try {
+        lease = await openObservation({imageId, signal: owned});
+        const receipt = lease?.done;
+        if (typeof receipt?.then !== 'function') throw new TypeError('Selected observation requires a lease retirement receipt');
+        const retirement = Promise.resolve(receipt);
+        retirement.catch(() => {}); // a malformed handoff may already be rejecting
+        if (typeof lease.stop !== 'function' || typeof lease.cursor !== 'string' || !lease.cursor
+            || typeof lease.changes?.[Symbol.asyncIterator] !== 'function') {
+          throw new TypeError('Invalid selected observation lease');
+        }
+        iterator = lease.changes[Symbol.asyncIterator]();
+        if (typeof iterator?.next !== 'function') throw new TypeError('Invalid selected observation iterator');
+        leaseDone = retirement;
+        leaseDone.then(() => { if (!owned.aborted) failed(unexpectedEnd()); }, failed);
+      } catch (error) {
+        if (!owned.aborted) failed(error);
+      }
+      if (leaseDone) {
+        try {
+          if (!owned.aborted) await initialize();
+          if (!owned.aborted) {
+            acceptReady();
+            while (!owned.aborted) {
+              const item = await whileFollowing(owned, () => iterator.next()).catch(error => {
+                if (owned.aborted) return FOLLOW_STOPPED;
+                throw error;
+              });
+              if (owned.aborted || item === FOLLOW_STOPPED) break;
+              if (item.done) throw unexpectedEnd();
+              const change = item.value;
+              const ref = selectedRef();
+              if (!ref || ref.objectId !== change?.objectId || (change.imageId !== undefined && change.imageId !== imageId)) continue;
+              const request = requestFor(ref, change);
+              if (editInFlight > 0) {
+                deferredObservation = request;
+                await onDeferred?.(change);
+              } else {
+                await read(request);
+              }
+            }
+          }
+        } catch (error) {
+          failed(error);
+        }
+      }
+      stopLease();
+      await leaseRetirement?.catch(() => {});
+      await Promise.all(drains);
+      try { await reporting; } catch (error) { errors.push(error); }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'Selected observation failed', {cause: errors[0]});
+    }
+
+    const done = Promise.resolve().then(run);
+    done.catch(() => {});
+    const generation = {stop, wakeStartup};
+    const previous = activeFollow;
+    activeFollow = generation;
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', externalAbort, {once: true});
+    // A previous opener's abort listener may synchronously install a third
+    // generation. Publish this fence first so that nested replacement wins.
+    previous?.stop();
+    return Object.freeze({ready, stop, done});
   }
 
   // ---------------------------------------------------------------------------
@@ -916,6 +1079,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     } finally {
       if (binding.barrier) {
         editInFlight -= 1;
+        if (editInFlight === 0) activeFollow?.wakeStartup();
         if (editInFlight === 0 && deferredObservation !== null) {
           if (succeeded) {
             // DRAIN-ON-SUCCESS: the deferred invalidation was self-observation of
@@ -925,10 +1089,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
             // mutation -> observation -> reread acceptance property.
             const request = deferredObservation;
             deferredObservation = null;
-            // Fire-and-forget onto the lane; the follow loop's next event will
-            // observe nothing new (the cursor advanced) and idle. Errors here are
-            // the follow path's concern (onError), not the edit's.
-            enqueueReread(() => readFollowInLane(request)).catch(() => {});
+            request.drain(request);
           } else {
             // CLEAR-ON-ERROR: the edit did not commit (denied) or conflicted on an
             // external write. The error arm's reread() (if the caller takes it) is
