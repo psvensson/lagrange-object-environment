@@ -11,8 +11,8 @@ function observed(stdout) {
     .filter(line => line.startsWith('NATIVE_LIVE_')).map(line => line.slice('NATIVE_LIVE_'.length));
 }
 
-export function startLiveAction({testBinary, endpoint, credentialFile, runDirectory, oracle}) {
-  return ownedProcess(testBinary, ['--ignored', '--exact', actionName, '--nocapture', '--test-threads=1'],
+export function startLiveAction({testBinary, endpoint, credentialFile, runDirectory, oracle, startAction = ownedProcess}) {
+  return startAction(testBinary, ['--ignored', '--exact', actionName, '--nocapture', '--test-threads=1'],
     {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C',
       OE_CLUSTER_ENDPOINT: endpoint, OE_CLUSTER_CREDENTIAL: credentialFile,
       OE_LIVE_RESTORED: join(runDirectory, 'restored'), OE_LIVE_ORACLE: oracle}});

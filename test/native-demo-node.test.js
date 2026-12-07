@@ -229,3 +229,30 @@ for (const command of ['snapshot', 'revoke']) {
     assert.deepEqual(f.events.slice(-3), ['service-close', 'deployment-close', 'runtime-close']);
   });
 }
+
+test('private live phases are admitted only by a serving fixture seed', async () => {
+  const normal = fixture();
+  await normal.lifecycle.run('start');
+  await normal.lifecycle.run('install');
+  for (const phase of ['update', 'restrict', 'restore']) {
+    await assert.rejects(normal.lifecycle.run('live-' + phase), /writer is unavailable/);
+  }
+  await normal.lifecycle.stop();
+
+  const stages = [];
+  const injected = fixture({async createDeployment() {
+    return {service: {}, close() {}, liveAcceptance: Object.fromEntries(
+      ['update', 'restrict', 'restore'].map(phase => [phase, (...args) => {
+        assert.deepEqual(args, []); stages.push(phase);
+      }]))};
+  }});
+  await assert.rejects(injected.lifecycle.run('live-update'), /expected serving/);
+  await injected.lifecycle.run('start');
+  await injected.lifecycle.run('install');
+  for (const phase of ['update', 'restrict', 'restore']) {
+    assert.deepEqual(await injected.lifecycle.run('live-' + phase), {phase});
+  }
+  await assert.rejects(injected.lifecycle.run('live-arbitrary'), /Unknown/);
+  assert.deepEqual(stages, ['update', 'restrict', 'restore']);
+  await injected.lifecycle.stop();
+});

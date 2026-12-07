@@ -18,7 +18,7 @@ import {createDemoProgress} from './demo-progress.js';
 import {IMAGE, PROJECT} from './deployment.js';
 
 const HELP = `Usage: npm run demo:native -- --images-checkout PATH --native-binary PATH [--data-parent PATH]
-       [--lagrange-checkout PATH --host-id NAME]
+       [--lagrange-checkout PATH --host-id NAME] [--live]
 
 Starts three isolated local Lagrange processes, installs a demonstration image,
 and opens the native Project/inspector. Requires the admitted clean Images
@@ -26,6 +26,7 @@ checkout, a compiled native executable, a display, and /usr/bin/python3 with
 Linux subreaper support. Explicit --lagrange-checkout selects the pinned source
 revision with three modeled host identities on one actual host; --host-id names
 that physical machine. Otherwise the locked published package is used.
+Pass --live to observe changes in the open native viewer.
 Each run gets a new private directory; existing data is never replaced.
 Closing the window or pressing Ctrl-C stops the owned process groups.
 The current published 0.4.0 startup defect still blocks package acceptance.
@@ -46,10 +47,13 @@ async function reservePorts() {
   }
 }
 
-function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile, runDirectory}) {
-  return startDemoProcess({file: nativeBinary,
-    args: ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT,
-      '--credential-file', credentialFile, '--member', 'root'],
+export function nativeDemoViewerArgs({endpoint, credentialFile, live}) {
+  return ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT,
+    '--credential-file', credentialFile, '--member', 'root', ...(live ? ['--live'] : [])];
+}
+
+function defaultNativeClient({onFailure, nativeBinary, runDirectory, ...viewer}) {
+  return startDemoProcess({file: nativeBinary, args: nativeDemoViewerArgs(viewer),
     label: 'native-client', logFile: join(runDirectory, 'native-client.log'), onFailure,
     options: {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C'}}});
 }
@@ -59,7 +63,7 @@ function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile,
 // and the two private seed controls; no worker or raw runtime escapes.
 export async function runNativeDemoSession(options, {signal = new AbortController().signal,
   createNativeClient = defaultNativeClient, onStage = (stage) => process.stdout.write(stage + '\n'),
-  acceptanceDeadline, verifyPrerequisites = verifyDemoPrerequisites, runCohort = runDemoCohort} = {}) {
+  liveAcceptance = false, acceptanceDeadline, verifyPrerequisites = verifyDemoPrerequisites, runCohort = runDemoCohort} = {}) {
   if (process.platform !== 'linux') throw new Error('This demo requires the native Linux host');
   const started = performance.now();
   let credentialFile, shutdownCeiling, primary, runDirectory, provenance, selection;
@@ -73,6 +77,9 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     guard();
     const prerequisites = await verifyPrerequisites(options); guard();
     selection = prerequisites.selection;
+    if (liveAcceptance && (!options.live || selection.kind !== 'source-development')) {
+      throw new TypeError('Private live acceptance requires a live source development session');
+    }
     onStage('Runtime prerequisites admitted', {selection}); guard();
     await verifyDemoGuardian(); guard();
     runDirectory = await mkdtemp(join(prerequisites.dataParent ?? tmpdir(), 'oe-native-demo-'));
@@ -90,7 +97,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     for (const node of nodes) {
       guard();
       const config = {node, selection, evidenceDirectory,
-        deployment: {selection, credentialFile, imagesRuntime: prerequisites.imagesRuntime,
+        deployment: {selection, credentialFile, ...(liveAcceptance && node.role === 'seed' ? {liveAcceptance: true} : {}), imagesRuntime: prerequisites.imagesRuntime,
           restPort: ports[0], adminPort: ports[1], transportPort: ports[2],
           dataDir: nodes[0].configuration.storage.dataDir, nonce: randomUUID()}};
       const path = join(runDirectory, `node-${node.index}.json`);
@@ -107,14 +114,21 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       {flag: 'wx', mode: 0o600}); guard();
     onStage('Prepared native demo cohort', {runDirectory, selection, provenance}); guard();
     let seedOwner;
+    function seedRequest(command, deadline) {
+      if (!seedOwner) throw new Error('The seed owner has not been acquired');
+      return seedOwner.request(command, deadline);
+    }
     const seedControl = Object.freeze({
+      ...(liveAcceptance ? {
+        update: deadline => seedRequest('live-update', deadline),
+        restrict: deadline => seedRequest('live-restrict', deadline),
+        restore: deadline => seedRequest('live-restore', deadline),
+      } : {}),
       snapshot(deadline) {
-        if (!seedOwner) throw new Error('The seed owner has not been acquired');
-        return seedOwner.request('snapshot', deadline);
+        return seedRequest('snapshot', deadline);
       },
       revoke(deadline) {
-        if (!seedOwner) throw new Error('The seed owner has not been acquired');
-        return seedOwner.request('revoke', deadline);
+        return seedRequest('revoke', deadline);
       },
     });
     await runCohort({nodes, startupMs, signal,
@@ -144,7 +158,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       },
       startNative(endpoint, onFailure) {
         return createNativeClient({endpoint, onFailure, nativeBinary: prerequisites.nativeBinary,
-          credentialFile, runDirectory, selection, seedControl});
+          credentialFile, runDirectory, selection, seedControl, ...(options.live ? {live: true} : {})});
       },
     });
     guard();

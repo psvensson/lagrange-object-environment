@@ -1,3 +1,4 @@
+import {nativeLiveSnapshots} from './support/native-live-snapshots.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
@@ -77,7 +78,7 @@ async function fixture(t, changes = {}) {
   let owner;
   const config = {endpoint: 'http://127.0.0.1:1234', nativeBinary: '/admitted/cli', testBinary: '/admitted/test',
     credentialFile: join(root, 'credential'), runDirectory: root, selection,
-    deadline: performance.now() + 30_000,
+    deadline: performance.now() + 30_000, live: changes.live === true,
     onFailure(error) { failures.push(error); changes.onFailure?.(error); },
     onStage(stage, receipt) {
       stageHistory.push({stage, receipt}); events.push(stage); stages.get(stage)?.resolve();
@@ -90,6 +91,15 @@ async function fixture(t, changes = {}) {
         const value = state.snapshots === 2 && changes.after ? changes.after : graph;
         return writer.write(value, changes.provenance ?? provenance);
       },
+      ...(changes.live ? {
+        async update() { output('NATIVE_LIVE_CHANGED\n'); return {phase: 'update'}; },
+        async restrict() { output('NATIVE_LIVE_WITHDRAWN\n'); return {phase: 'restrict'}; },
+        async restore() {
+          output('NATIVE_LIVE_PASSED\n');
+          actionClose({code: 0, signal: null});
+          return {phase: changes.wrongPhase ? 'update' : 'restore'};
+        },
+      } : {}),
       async revoke(deadline) {
         state.revokes++; events.push(['revoke', deadline]);
         if (changes.revoke) return changes.revoke();
@@ -105,13 +115,19 @@ async function fixture(t, changes = {}) {
     startNative(options) {
       state.cliStarts++; events.push('cli-start');
       assert.deepEqual(options.args, ['view', '--endpoint', 'http://127.0.0.1:1234', '--image', 'native-cluster-demo',
-        '--project', 'integration', '--credential-file', config.credentialFile, '--member', 'root']);
+        '--project', 'integration', '--credential-file', config.credentialFile, '--member', 'root', ...(changes.live ? ['--live'] : [])]);
       if (changes.startNative) return changes.startNative(options, owner);
       return cli;
     },
     startAction(file, args, options) {
       state.actionStarts++; events.push('action-start');
       assert.equal(file, '/admitted/test');
+      if (changes.live) {
+        assert.deepEqual(args, ['--ignored', '--exact', 'mapped_native_live_observation', '--nocapture', '--test-threads=1']);
+        assert.equal(options.env.OE_LIVE_ORACLE, join(root, 'evidence', 'snapshot-1.json'));
+        queueMicrotask(() => output('test mapped_native_live_observation ... NATIVE_LIVE_MAPPED\n'));
+        return action;
+      }
       assert.deepEqual(args, ['--ignored', '--exact', 'real_cluster_native_navigation', '--nocapture', '--test-threads=1']);
       assert.equal(options.env.OE_CLUSTER_ORACLE, join(root, 'evidence', 'snapshot-1.json'));
       if (changes.actionStart) changes.actionStart(owner);
@@ -375,4 +391,21 @@ test('one worker failure while actions wait stops all cohort workers and the ret
   await rejected;
   assert.deepEqual(stops, [0, 1, 2]); assert.equal(f.state.cliStops, 1); assert.equal(f.state.actionStops, 1);
   assert.equal((await f.owner.closed).code, 1); assert.equal(f.state.revokes, 0);
+});
+
+test('source live evidence uses the actual live CLI args, ordered private controls and the mutation oracle', {timeout: 5000}, async t => {
+  for (const wrongPhase of [false, true]) {
+    const [before, after] = nativeLiveSnapshots();
+    const f = await fixture(t, {live: true, wrongPhase, snapshot: (n, {writer}) =>
+      writer.write(n === 1 ? before : after, provenance)});
+    await f.start();
+    const status = await f.owner.closed;
+    assert.equal(status.code, wrongPhase ? 1 : 0);
+    assert.deepEqual(f.stageHistory.map(({stage}) => stage).filter(stage => stage.startsWith('live-writer-')),
+      ['live-writer-update', 'live-writer-restrict', 'live-writer-restore']);
+    assert.equal(f.state.snapshots, wrongPhase ? 1 : 2);
+    assert.equal(f.state.revokes, 0);
+    assert.equal(f.state.actionStops, 1);
+    assert.equal(f.state.cliStops, 1);
+  }
 });

@@ -41,7 +41,7 @@ export async function main(args = process.argv.slice(2)) {
       assert((await stat(testBinary)).isFile(), 'Native action executable must be a regular file');
       await access(testBinary, constants.X_OK);
       if (controller.signal.aborted) throw controller.signal.reason;
-      const session = await runNativeDemoSession(options, {signal: controller.signal, acceptanceDeadline: deadline,
+      const session = await runNativeDemoSession(options, {signal: controller.signal, acceptanceDeadline: deadline, liveAcceptance: options.live === true,
         onStage(stage, details) {
           Object.assign(context, details);
           if (stage !== 'Stopping the demo processes') failureStage = stage;
@@ -61,7 +61,7 @@ export async function main(args = process.argv.slice(2)) {
         },
       });
       if (controller.signal.aborted) throw controller.signal.reason;
-      receipt = {event: 'native-source-accepted', runtimeSelection: session.selection,
+      receipt = {event: options.live ? 'native-live-source-accepted' : 'native-source-accepted', runtimeSelection: session.selection,
         topology: session.provenance.topology, bounds: SOURCE_DEVELOPMENT_BOUNDS,
         phases, directory: session.runDirectory,
         durationMs: Math.round(performance.now() - started)};
