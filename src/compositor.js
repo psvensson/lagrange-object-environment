@@ -245,9 +245,10 @@ function createCompositor({rendererAdapter} = {}) {
         if (hasValidatedSurfaceHandle) {
           try {
             await rendererAdapter.destroySurface(surfaceHandle);
-          } catch {
-            // Preserve the primary failure. Retirement includes this one
-            // compensation attempt; final Session teardown sweeps afterward.
+          } catch (cleanupError) {
+            // A successful GTK call can cross the logical close fence. Losing
+            // its compensating destroySurface is a separate renderer failure.
+            if (destroyedRefusals.has(error)) throw mapAdapterFailure(viewId, cleanupError);
           }
         }
         if (!destroyed) {

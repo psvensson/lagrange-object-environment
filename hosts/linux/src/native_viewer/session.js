@@ -146,6 +146,7 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
   connection, adapter, themes, epochFor, publishStatus, hostClosing, isStyleRetirementRefusal}) {
   const subject = createProjectSubject({imageId, projectId});
   const attempts = new Map();
+  const foregroundDrains = new Set(), foregroundErrors = [];
   let lifecycle, panes, pendingMember = memberKey;
   let closed = false, closure, admitted = false, commandFailure = null, terminal = null, revision = 0;
   let current = {revision, result:{kind:'read-failed'}};
@@ -235,6 +236,21 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
       throw error;
     }
   }
+  // The Compositor's retirement token joins admitted renderer work. The
+  // caller still owns its actual outcome, including a failure after GTK Close.
+  function foreground(work) {
+    const operation = Promise.resolve().then(() => ending() ? null : work()).catch(error => {
+      if (error instanceof RendererResourceLostError && !lifecycle.compositor.refusedByDestruction(error)) {
+        foregroundErrors.push(error);
+        failTerminal(error);
+      }
+      throw error;
+    });
+    const drain = operation.then(() => {}, () => {});
+    foregroundDrains.add(drain);
+    drain.then(() => foregroundDrains.delete(drain));
+    return operation;
+  }
   async function activateCurrent(handle, intent, epoch) {
     if (!epoch || !admitted || result()?.kind !== 'ready') return null;
     return panes.performActivation(handle, intent, descriptor =>
@@ -256,7 +272,7 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
       await waitReady(theme);
       if (ending() || terminal || theme.failed) return current;
       stage = 'read-failed';
-      await panes.openInspector();
+      await foreground(panes.openInspector);
       if (ending() || terminal) return current;
       const project = attempts.get('project'), selection = attempts.get('selection');
       if (!project || project.failed) {
@@ -264,13 +280,13 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
         if (ending() || terminal) return current;
         await waitReady(watch('project', live => panes.browser.open(subject,
           {viewDescriptor:{kind:'canvas',width:320,height:600}, live}), projectFollowCanRecover));
-      } else await panes.browser.refresh();
+      } else await foreground(() => panes.browser.refresh());
       if (ending() || terminal) return current;
       if (!selection || selection.failed) {
         await stop(selection);
         if (ending() || terminal) return current;
         await waitReady(watch('selection', live => panes.shell.followSelected(live), selectedFollowCanRecover));
-      } else await panes.shell.inspectSelected();
+      } else await foreground(() => panes.shell.inspectSelected());
       if (ending() || terminal) return current;
       admitted = true;
       if (pendingMember !== undefined && result()?.kind === 'ready') {
@@ -279,7 +295,7 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
         const epoch = descriptor && epochFor(handle, descriptor);
         const ordinal = descriptor?.parameters.project.members.findIndex(({key}) => key === pendingMember);
         if (!epoch || ordinal === undefined || ordinal < 0 ||
-            !await activateCurrent(handle, {kind:'activate-item', key:ordinal}, epoch)) {
+            !await foreground(() => activateCurrent(handle, {kind:'activate-item', key:ordinal}, epoch))) {
           throw new Error('Requested Project member was unavailable at activation');
         }
         pendingMember = undefined;
@@ -294,7 +310,7 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
   }
   async function navigate(move) {
     if (ending() || result()?.kind !== 'ready') return current;
-    try { await move(); }
+    try { await foreground(move); }
     catch (error) {
       if (ending()) return current;
       if (error instanceof RendererResourceLostError || connection.signal.aborted) return failTerminal(error);
@@ -317,8 +333,8 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
       try { await nativeStyle.retire(); } finally { await rendererAdapter.destroyAll(); }
     })();
     connection.close();
-    Promise.allSettled([...retirements, destroying]).then(results => {
-      const errors = results.filter(r => r.status === 'rejected').map(r => r.reason);
+    Promise.allSettled([...retirements, destroying, ...foregroundDrains]).then(results => {
+      const errors = [...foregroundErrors, ...results.filter(r => r.status === 'rejected').map(r => r.reason)];
       if (errors.length === 1) reject(errors[0]);
       else if (errors.length) reject(new AggregateError(errors, 'Live viewer teardown failed', {cause:errors[0]}));
       else resolve();
