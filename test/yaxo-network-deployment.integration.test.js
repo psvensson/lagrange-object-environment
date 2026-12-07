@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {createDevelopmentDeployment} from '../examples/native-cluster/deployment.js';
-import {SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
+import {openDevelopmentImage} from '../examples/native-cluster/deployment.js';
 import {createImageReadService} from '../hosts/image-read-service/server.js';
 import {proveYaxoNetworkEdit} from './native-cluster/yaxo-network-journey.js';
 import {loadError} from './support/image-read-service.js';
@@ -19,12 +18,19 @@ test('a second principal observes a real source-imported YAXO edit through the d
   const observerToken = 'a'.repeat(64), editorToken = 'b'.repeat(64);
   await writeFile(credentialFile, observerToken, {mode: 0o600});
   await writeFile(editorCredentialFile, editorToken, {mode: 0o600});
-  const deployment = await createDevelopmentDeployment({application: 'yaxo', credentialFile, editorCredentialFile,
-    selection: {...SOURCE_DEVELOPMENT, specifier: 'file:///admitted/lagrange/src/public-api.js'},
+  const database = join(directory, 'image.sqlite');
+  const deployment = await openDevelopmentImage({application: 'yaxo', credentialFile, editorCredentialFile,
     imagesRuntime: process.env.LAGRANGE_IMAGES_URL ?? new URL('../../lagrange-images/src/runtime.js', import.meta.url).href,
-    nonce: 'yaxo-network', restPort: 12001, adminPort: 12002, transportPort: 12003,
-  }, {lagrangeRuntime: createSqliteApplicationRuntime()});
+    nonce: 'yaxo-network',
+  }, {
+    provenance: {applicationRuntime: 'sqlite'},
+    start(api) {
+      const runtime = createSqliteApplicationRuntime(database);
+      return api.createRuntime({backend: {instance: new api.LagrangeBackend({runtime})}});
+    },
+  });
   try {
+    assert.deepEqual(deployment.provenance, {backend: 'lagrange', durable: true, applicationRuntime: 'sqlite'});
     const service = await createImageReadService(deployment.service);
     try {
       const {port} = await service.listen();
@@ -34,4 +40,5 @@ test('a second principal observes a real source-imported YAXO edit through the d
         before, readAfter: deployment.snapshot});
     } finally { await service.close(); }
   } finally { await deployment.close(); }
+  assert.ok((await stat(database)).size > 0);
 });
