@@ -48,6 +48,21 @@ This appearance applies to semantic tool panes, not unrelated desktop chrome.
 The launcher creates a fresh image. A future retained reopening path must not
 reinstall this derived default or reset customization.
 
+### Fresh YAXO application
+
+Add `--application yaxo` to the source-development command to install and parse
+the pinned Cuis application. Each run starts with an empty image. This workload
+has a fixed 40-minute startup limit and 45-minute end-to-end qualification
+limit, with 15 seconds reserved for cleanup. These are experimental resource
+limits. The ordinary source browse keeps its 10-minute startup and 15-minute
+end-to-end limits.
+
+The first instrumented three-process run spent 293 seconds installing the
+standard image and was still importing YAXO when the original 600-second
+startup limit expired. Two earlier runs reached tokenizer initialization by
+that limit. The `fresh-yaxo-first-install` evidence manifest identifies the
+selected workload, its actual timing and the phases reached.
+
 ## Runtime choices
 
 The launcher admits one explicit identity pair, defined by

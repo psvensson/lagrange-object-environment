@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {parseDemoArguments, demoNodeProcessOptions, createDemoTopology, copyDemoTopology,
   verifyDemoPrerequisites} from '../examples/native-cluster/demo-config.js';
-import {DEMO_STARTUP_MS, DEMO_CLEANUP_MS, SOURCE_DEVELOPMENT_BOUNDS}
+import {DEMO_STARTUP_MS, DEMO_CLEANUP_MS, SOURCE_DEVELOPMENT_BOUNDS, sourceWorkload}
   from '../examples/native-cluster/demo-limits.js';
 import {IMAGES_REVISION, LAGRANGE_REVISION} from '../examples/native-cluster/deployment.js';
 import {SOURCE_DEVELOPMENT, PUBLISHED_PACKAGE} from '../examples/native-cluster/runtime-selection.js';
@@ -85,6 +85,9 @@ test('source research models three hosts on one physical machine and declares fo
   assert.equal(Object.isFrozen(topology), true);
   assert.equal(Object.isFrozen(topology.modeledHostIds), true);
   assert.equal(startupMs, 600_000);
+  assert.equal(createDemoTopology({...input, application: 'yaxo'}).startupMs, 2_400_000);
+  assert.throws(() => createDemoTopology({...input, application: 'other'}));
+  assert.throws(() => createDemoTopology({...input, selection: undefined, application: 'yaxo'}));
   assert.deepEqual(topology, {profile: 'local-research', processCount: 3, configuredReplicationFactor: 3,
     physicalHostCount: 1, physicalHostId: 'physical-host-1', declaredHostCount: 3, modeledHostIds});
   assert.deepEqual(nodes.map(({configuration}) => configuration.node.hostId), modeledHostIds);
@@ -118,6 +121,16 @@ test('prospective source bounds retain the historical package startup and one cl
   assert.equal(SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs, 885_000);
   assert.equal(SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs
     - SOURCE_DEVELOPMENT_BOUNDS.startupMs, 285_000);
+});
+
+test('only the source YAXO first install selects the longer immutable budget', () => {
+  const ordinary = sourceWorkload();
+  const full = sourceWorkload('yaxo');
+  assert.equal(ordinary.bounds, SOURCE_DEVELOPMENT_BOUNDS);
+  assert.deepEqual(full, {name: 'fresh-yaxo-first-install', bounds: {
+    startupMs: 2_400_000, acceptanceMs: 2_700_000, cleanupMs: DEMO_CLEANUP_MS}});
+  assert.equal(Object.isFrozen(full.bounds), true);
+  assert.throws(() => sourceWorkload('another-program'));
 });
 
 test('topology copies detach and freeze exactly the source or package declaration', () => {

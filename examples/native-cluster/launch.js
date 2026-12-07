@@ -25,7 +25,9 @@ and opens the native Project/inspector. Requires the admitted clean Images
 checkout, a compiled native executable, a display, and /usr/bin/python3 with
 Linux subreaper support. Explicit --lagrange-checkout selects the pinned source
 revision with three modeled host identities on one actual host; --host-id names
-that physical machine. Otherwise the locked published package is used.
+that physical machine. --application yaxo selects an experimental fresh install
+with a fixed 40-minute startup limit. Otherwise the default source browse
+startup limit is 10 minutes. Omit --lagrange-checkout to use the published package.
 Each run gets a new private directory; existing data is never replaced.
 Closing the window or pressing Ctrl-C stops the owned process groups.
 The current published 0.4.0 startup defect still blocks package acceptance.
@@ -82,7 +84,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     const evidenceDirectory = join(runDirectory, 'evidence');
     await mkdir(evidenceDirectory, {mode: 0o700}); guard();
     const ports = await reservePorts(); guard();
-    const {nodes, topology, startupMs} = createDemoTopology({runDirectory, ports, selection, hostId: prerequisites.hostId,
+    const {nodes, topology, startupMs} = createDemoTopology({runDirectory, ports, selection, application: options.application, hostId: prerequisites.hostId,
       nodeIds: Array.from({length: 3}, () => randomUUID())});
     credentialFile = join(runDirectory, 'credential');
     await writeFile(credentialFile, randomBytes(32).toString('hex') + '\n', {flag: 'wx', mode: 0o600});

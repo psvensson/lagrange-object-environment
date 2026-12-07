@@ -14,12 +14,16 @@ jobs:
         include:
           - job: native-source-development
             arguments: ''
+            stepMinutes: 18
+            jobMinutes: 30
             artifact: native-source-evidence
           - job: native-source-yaxo-edit
             arguments: '--application yaxo'
+            stepMinutes: 48
+            jobMinutes: 55
             artifact: native-source-yaxo-evidence
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.jobMinutes }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -79,14 +83,14 @@ jobs:
             writeFileSync("/tmp/native-source-test-path", binaries[0].executable);
           '
       - name: Native source executable and GTK acceptance
-        timeout-minutes: 18
+        timeout-minutes: ${{ matrix.stepMinutes }}
         working-directory: lagrange-object-environment
         env:
           OE_SOURCE_EVIDENCE_DIR: ${{ runner.temp }}/native-source-evidence
         # Local research: one physical host, three explicitly modeled host IDs
         # and guarded processes. The actual hostname is recorded separately.
-        # Fixed source startup600s includes mapped CLI; total900s reserves15s
-        # for closure. Source success does not accept the published package.
+        # Browse starts within 600s, total 900s. First-install YAXO uses its own
+        # explicitly selected 2400s/2700s profile. Both reserve 15s for closure.
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-source.js \
             "$(cat /tmp/native-source-test-path)" \

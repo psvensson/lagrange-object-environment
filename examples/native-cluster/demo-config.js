@@ -7,7 +7,7 @@ import {constants} from 'node:fs';
 import {isAbsolute, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {admitRuntimeSelection, SOURCE_DEVELOPMENT, validateRuntimeSelection} from './runtime-selection.js';
-import {DEMO_STARTUP_MS, SOURCE_DEVELOPMENT_BOUNDS} from './demo-limits.js';
+import {DEMO_STARTUP_MS, sourceWorkload} from './demo-limits.js';
 
 const execute = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -114,10 +114,11 @@ export function copyDemoTopology(value) {
   return Object.freeze(declaration);
 }
 
-export function createDemoTopology({runDirectory, ports, nodeIds, selection, hostId}) {
+export function createDemoTopology({runDirectory, ports, nodeIds, selection, hostId, application}) {
   const source = selection === undefined ? false
     : validateRuntimeSelection(selection).kind === SOURCE_DEVELOPMENT.kind;
   if (source) sourceHostId(hostId);
+  else if (application !== undefined) throw new TypeError('The selected application requires source development');
   if (!isAbsolute(runDirectory)) throw new TypeError('An absolute fresh run directory is required');
   if (!Array.isArray(ports) || ports.length !== 9 || new Set(ports).size !== 9 ||
     !Array.from(ports).every((port) => Number.isInteger(port) && port > 0 && port <= 65535)) {
@@ -150,7 +151,7 @@ export function createDemoTopology({runDirectory, ports, nodeIds, selection, hos
       declaredHostCount: nodes[0].configuration.formation.declaredHostCount,
       modeledHostIds: nodes.map(({configuration}) => configuration.node.hostId)} : {})});
   return Object.freeze({nodes, topology,
-    startupMs: source ? SOURCE_DEVELOPMENT_BOUNDS.startupMs : DEMO_STARTUP_MS});
+    startupMs: source ? sourceWorkload(application).bounds.startupMs : DEMO_STARTUP_MS});
 }
 
 async function inspectImagesCheckout(directory) {

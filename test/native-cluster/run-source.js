@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
 import {readInstallProgress} from '../../examples/native-cluster/yaxo-install-progress.js';
 import {parseDemoArguments} from '../../examples/native-cluster/demo-config.js';
-import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
+import {sourceWorkload} from '../../examples/native-cluster/demo-limits.js';
 import {runNativeDemoSession} from '../../examples/native-cluster/launch.js';
 import {createNativeAcceptance} from './native-acceptance.js';
 import {exportSourceEvidence, finalizeSourceEvidence, sourceFailureRecords} from './source-evidence.js';
@@ -19,18 +19,19 @@ export async function main(args = process.argv.slice(2)) {
     'usage: run-source.js <compiled-native-cluster-test> --lagrange-checkout PATH --host-id NAME --images-checkout PATH --native-binary PATH');
   const options = parseDemoArguments(demoArgs);
   assert(options.lagrangeCheckout && !options.help, 'Source acceptance requires --lagrange-checkout');
+  const {name: workload, bounds} = sourceWorkload(options.application);
   const started = performance.now();
-  const deadline = started + SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs;
+  const deadline = started + bounds.acceptanceMs;
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error('Source acceptance interrupted'));
   const terminate = () => controller.abort(new Error('Source acceptance terminated'));
   process.once('SIGINT', interrupt); process.once('SIGTERM', terminate);
   const abort = setTimeout(() => controller.abort(new Error('Source acceptance semantic deadline')),
-    SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs);
+    bounds.acceptanceMs - bounds.cleanupMs);
   const ceiling = setTimeout(() => {
-    process.stderr.write(`Native source acceptance reached its ${SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs / 1000}s failure ceiling.\n`);
+    process.stderr.write(`Native source acceptance reached its ${bounds.acceptanceMs / 1000}s failure ceiling.\n`);
     process.exit(1);
-  }, SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs);
+  }, bounds.acceptanceMs);
   const phases = [];
   const context = {};
   let receipt, primary, exported, failureStage = 'runtime admission';
@@ -63,7 +64,7 @@ export async function main(args = process.argv.slice(2)) {
       });
       if (controller.signal.aborted) throw controller.signal.reason;
       receipt = {event: 'native-source-accepted', runtimeSelection: session.selection,
-        topology: session.provenance.topology, bounds: SOURCE_DEVELOPMENT_BOUNDS,
+        topology: session.provenance.topology, bounds, workload,
         phases, directory: session.runDirectory,
         durationMs: Math.round(performance.now() - started)};
       await writeFile(join(session.runDirectory, 'session-evidence.json'),
@@ -86,7 +87,7 @@ export async function main(args = process.argv.slice(2)) {
     }
     if (process.env.OE_SOURCE_EVIDENCE_DIR) {
       try {
-        exported = await exportSourceEvidence({directory: process.env.OE_SOURCE_EVIDENCE_DIR, ...context,
+        exported = await exportSourceEvidence({directory: process.env.OE_SOURCE_EVIDENCE_DIR, ...context, application: options.application,
           phases, failure: primary, failureStage, durationMs: Math.round(performance.now() - started)});
       } catch (error) {
         primary = primary ? new AggregateError([primary, error],

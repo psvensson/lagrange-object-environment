@@ -10,7 +10,7 @@ import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-se
 import {copyDemoReadinessDetails} from '../../examples/native-cluster/demo-readiness-details.js';
 import {validateInstallProgress} from '../../examples/native-cluster/yaxo-install-progress.js';
 import {copyDemoTopology} from '../../examples/native-cluster/demo-config.js';
-import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
+import {sourceWorkload} from '../../examples/native-cluster/demo-limits.js';
 import {DEMO_DIAGNOSTIC_PHASES} from '../../examples/native-cluster/demo-diagnostics.js';
 
 function observationFields(value, names) {
@@ -27,7 +27,7 @@ function observationFields(value, names) {
 
 // This is a bounded projection of the cohort owner's observations, never a
 // readiness verdict. In particular, an older readiness round stays older.
-function projectStartupObservation(value) {
+function projectStartupObservation(value, bounds) {
   if (value === undefined || value === null) return null;
   const result = observationFields(value,
     ['membershipAttempts', 'lastMembership', 'readinessAttempts', 'firstReadiness', 'lastReadiness']);
@@ -38,7 +38,7 @@ function projectStartupObservation(value) {
     assert(Number.isSafeInteger(record.round) && record.round >= 1 &&
       record.round <= result.membershipAttempts, 'Invalid startup observation round');
     assert(Number.isSafeInteger(record.elapsedMs) && record.elapsedMs >= 0 &&
-      record.elapsedMs <= SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs,
+      record.elapsedMs <= bounds.acceptanceMs,
       'Invalid startup observation elapsed time');
   };
   if (result.lastMembership !== null) {
@@ -145,7 +145,8 @@ async function readDiagnostics(runDirectory) {
 }
 
 export async function exportSourceEvidence({directory, runDirectory, selection, provenance,
-  phases = [], applicationInstallation, failure, failureStage, durationMs}) {
+  phases = [], application, applicationInstallation, failure, failureStage, durationMs}) {
+  const {name: workload, bounds} = sourceWorkload(application);
   if (!isAbsolute(directory)) throw new TypeError('OE_SOURCE_EVIDENCE_DIR must be absolute');
   await mkdir(directory, {recursive: true, mode: 0o700});
   const destination = await lstat(directory);
@@ -157,7 +158,7 @@ export async function exportSourceEvidence({directory, runDirectory, selection, 
   assert(phases.length <= 64, 'Native source phase evidence exceeds its bound');
   const errors = [], files = [], receipts = [];
   let startupObservation = null;
-  try { startupObservation = projectStartupObservation(provenance?.startupObservation); }
+  try { startupObservation = projectStartupObservation(provenance?.startupObservation, bounds); }
   catch (error) { errors.push(error); }
   let topology = null;
   try {
@@ -197,7 +198,7 @@ export async function exportSourceEvidence({directory, runDirectory, selection, 
   }
   const manifest = {protocol: 'oe-native-source-evidence/v1',
     outcome: failure || errors.length ? 'failed' : 'pending', runtimeSelection: identity,
-    topology, bounds: {...SOURCE_DEVELOPMENT_BOUNDS},
+    topology, workload, bounds: {...bounds},
     startupObservation,
     ...(applicationInstallation == null ? {} : {applicationInstallation: validateInstallProgress(applicationInstallation)}),
     phases: phases.map(({stage, elapsedMs}) => ({stage: sanitized(stage), elapsedMs})),
