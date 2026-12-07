@@ -875,7 +875,8 @@ test('retired native follow callbacks cannot withdraw a restored attempt or repo
 });
 
 test('native host close watch precedes guest close and only cancels queued style work', async () => {
-  for (const code of ['closed', 'apply-failed']) {
+  for (const origin of ['queued', 'claimed', 'unrelated']) {
+    const code = origin === 'claimed' ? 'apply-failed' : 'closed';
     const f = fixture({native:true});
     const gtk = deferred(), entered = deferred();
     let hostClosing = false;
@@ -884,12 +885,13 @@ test('native host close watch precedes guest close and only cancels queued style
       rendererAdapter:createFakeRendererAdapter(), nativeStyle:{
         setResolvedTokens() { entered.resolve(); return gtk.promise; },
         retire:async () => {},
-      }, themeResolver:f.resolver, onThemeError() { assert.fail(); }, hostClosing:() => hostClosing});
+      }, themeResolver:f.resolver, onThemeError() { assert.fail(); }, hostClosing:() => hostClosing,
+      isStyleRetirementRefusal:error => origin === 'queued' && error === failure});
     const attempt = lifecycle.start(f.options);
     await entered.promise;
     hostClosing = true;
     gtk.reject(failure);
-    if (code === 'closed') {
+    if (origin === 'queued') {
       await attempt.done;
       await assert.rejects(attempt.ready, SessionThemeCancelledError);
       await lifecycle.close();

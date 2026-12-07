@@ -58,7 +58,8 @@ function dispatchFollow(themeResolver, options, callbacks) {
  * ThemeResolver still owns every read and observation; Compositor still owns
  * every view. The private raw compositor cannot bypass this owner's close.
  */
-function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, themeResolver, onThemeError, hostClosing = () => false} = {}) {
+function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, themeResolver, onThemeError, hostClosing = () => false,
+  isStyleRetirementRefusal = error => error?.name === 'NativeStylePortError' && error.code === 'closed'} = {}) {
   if (!(session instanceof Session)) throw new TypeError('SessionThemeLifecycle requires a Session');
   const native = nativeStyle !== undefined;
   if (!rendererAdapter || typeof rendererAdapter !== 'object') throw new TypeError('A renderer adapter is required');
@@ -99,7 +100,7 @@ function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, the
   }));
   const rawCompositor = createCompositor({rendererAdapter: rendererPort});
   lifecycle = native
-    ? acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError, hostClosing)
+    ? acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError, hostClosing, isStyleRetirementRefusal)
     : synchronousLifecycle(rawCompositor, rendererAdapter, themeResolver, onThemeError);
   claimedSessions.add(session);
   claimedAdapters.add(rendererAdapter);
@@ -273,8 +274,10 @@ async function acknowledge(invoke) {
   await operation;
 }
 
-function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError, hostClosing) {
-  if (typeof hostClosing !== 'function') throw new TypeError('Native hostClosing must read the close fence');
+function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError, hostClosing, isStyleRetirementRefusal) {
+  if (typeof hostClosing !== 'function' || typeof isStyleRetirementRefusal !== 'function') {
+    throw new TypeError('Native close fence and style refusal queries must be functions');
+  }
   let active = null;
   let terminal = null;
   let closing = null;
@@ -315,7 +318,7 @@ function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThem
     function cancelledByPortRetirement(error) {
       // Only a rejection of THIS setter is inspected. NativeStylePort cancels
       // queued work with closed; a claimed GTK call keeps its actual result.
-      return (closing || hostClosing()) && error?.name === 'NativeStylePortError' && error.code === 'closed';
+      return (closing || hostClosing()) && isStyleRetirementRefusal(error);
     }
 
     function update(resolved) {

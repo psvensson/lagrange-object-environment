@@ -143,7 +143,7 @@ function createStaticViewer({rendererAdapter, nativeStyle, adapter, connection, 
 // An authenticated Session owns one renderer and one connection. Each semantic
 // owner supplies a separate retirement receipt for its lease on the shared feed.
 function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, memberKey,
-  connection, adapter, themes, epochFor, publishStatus, hostClosing}) {
+  connection, adapter, themes, epochFor, publishStatus, hostClosing, isStyleRetirementRefusal}) {
   const subject = createProjectSubject({imageId, projectId});
   const attempts = new Map();
   let lifecycle, panes, pendingMember = memberKey;
@@ -218,7 +218,7 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
     const {principal} = await connection.openSession();
     if (ending()) return;
     lifecycle = createSessionThemeLifecycle({session:new Session({principal}), rendererAdapter, nativeStyle,
-      hostClosing, themeResolver:themes, onThemeError() {
+      hostClosing, isStyleRetirementRefusal, themeResolver:themes, onThemeError() {
         const theme = attempts.get('theme-failed');
         if (theme && !ending()) { theme.failed = true; changed(); }
       }});
