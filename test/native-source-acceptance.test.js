@@ -95,8 +95,10 @@ async function fixture(t, changes = {}) {
         async update() { output('NATIVE_LIVE_CHANGED\n'); return {phase: 'update'}; },
         async restrict() { output('NATIVE_LIVE_WITHDRAWN\n'); return {phase: 'restrict'}; },
         async restore() {
-          output('NATIVE_LIVE_PASSED\n');
-          actionClose({code: 0, signal: null});
+          if (changes.earlyLivePass) {
+            output('NATIVE_LIVE_PASSED\n');
+            actionClose({code: 0, signal: null});
+          }
           return {phase: changes.wrongPhase ? 'update' : 'restore'};
         },
       } : {}),
@@ -139,6 +141,13 @@ async function fixture(t, changes = {}) {
     },
     async writeMarker(path, value, options) {
       state.markers++; events.push('marker');
+      if (changes.live) {
+        assert.equal(path, join(root, 'restored')); assert.equal(value, 'restored\n');
+        await writeFile(path, value, options);
+        output('NATIVE_LIVE_PASSED\n');
+        actionClose({code: 0, signal: null});
+        return;
+      }
       assert.equal(path, join(root, 'revoked')); assert.equal(value, 'revoked\n');
       if (changes.writeMarker) return changes.writeMarker(path, value, options);
       await writeFile(path, value, options);
@@ -394,16 +403,16 @@ test('one worker failure while actions wait stops all cohort workers and the ret
 });
 
 test('source live evidence uses the actual live CLI args, ordered private controls and the mutation oracle', {timeout: 5000}, async t => {
-  for (const wrongPhase of [false, true]) {
+  for (const [wrongPhase, earlyLivePass] of [[false, false], [true, false], [false, true]]) {
     const [before, after] = nativeLiveSnapshots();
-    const f = await fixture(t, {live: true, wrongPhase, snapshot: (n, {writer}) =>
+    const f = await fixture(t, {live: true, wrongPhase, earlyLivePass, snapshot: (n, {writer}) =>
       writer.write(n === 1 ? before : after, provenance)});
     await f.start();
     const status = await f.owner.closed;
-    assert.equal(status.code, wrongPhase ? 1 : 0);
+    assert.equal(status.code, wrongPhase || earlyLivePass ? 1 : 0);
     assert.deepEqual(f.stageHistory.map(({stage}) => stage).filter(stage => stage.startsWith('live-writer-')),
       ['live-writer-update', 'live-writer-restrict', 'live-writer-restore']);
-    assert.equal(f.state.snapshots, wrongPhase ? 1 : 2);
+    assert.equal(f.state.snapshots, wrongPhase || earlyLivePass ? 1 : 2);
     assert.equal(f.state.revokes, 0);
     assert.equal(f.state.actionStops, 1);
     assert.equal(f.state.cliStops, 1);

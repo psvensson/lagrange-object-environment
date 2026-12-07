@@ -262,7 +262,7 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
           };
         }
         await wait(runLiveAction({action, runDirectory, control, deadline: semanticDeadline,
-          signal: controller.signal}), semanticDeadline, 'Mapped live GTK updates and closure');
+          signal: controller.signal, writeMarker}), semanticDeadline, 'Mapped live GTK updates and closure');
         await wait(closeAction(), semanticDeadline, 'Live native action owner closure');
       } else {
         await staticActions(baseline);

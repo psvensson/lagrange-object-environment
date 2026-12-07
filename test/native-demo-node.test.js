@@ -240,12 +240,11 @@ test('private live phases are admitted only by a serving fixture seed', async ()
   await normal.lifecycle.stop();
 
   const stages = [];
-  const injected = fixture({async createDeployment() {
-    return {service: {}, close() {}, liveAcceptance: Object.fromEntries(
-      ['update', 'restrict', 'restore'].map(phase => [phase, (...args) => {
-        assert.deepEqual(args, []); stages.push(phase);
-      }]))};
-  }});
+  const injected = fixture();
+  injected.deployment.liveAcceptance = Object.fromEntries(
+    ['update', 'restrict', 'restore'].map(phase => [phase, (...args) => {
+      assert.deepEqual(args, []); stages.push(phase);
+    }]));
   await assert.rejects(injected.lifecycle.run('live-update'), /expected serving/);
   await injected.lifecycle.run('start');
   await injected.lifecycle.run('install');
