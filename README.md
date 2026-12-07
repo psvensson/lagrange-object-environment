@@ -27,8 +27,8 @@ bootstrap, authentication and actual cluster acceptance are separate from the
 native transport/window proofs.
 
 The [local source-development launcher](examples/native-cluster/README.md)
-explicitly selects [Lagrange main as of 2026-12-06](https://github.com/psvensson/lagrange/commit/1fa3d38a02b668e35f59355175af7e2c2eea47fc)
-(`1fa3d38a`, manifest version `0.4.3`) with Images
+explicitly selects [Lagrange main as of 2026-12-07](https://github.com/psvensson/lagrange/commit/ea27d5847bce68e8340e3456b23fdf1d6e1662f4)
+(`ea27d584`, manifest version `0.4.3`) with Images
 `dc4266c`. Its local research configuration runs three processes on one physical
 host, assigns three distinct modeled host identities and declares a host count
 of three on the seed, following the

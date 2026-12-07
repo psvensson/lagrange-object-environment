@@ -60,8 +60,8 @@ SSO remain outside this viewer. See
 For a fresh local development graph, use the
 [source-development launcher](../../examples/native-cluster/README.md) with
 explicit `--lagrange-checkout` and `--host-id`. It selects Lagrange
-[`1fa3d38a02b668e35f59355175af7e2c2eea47fc`](https://github.com/psvensson/lagrange/commit/1fa3d38a02b668e35f59355175af7e2c2eea47fc)
-(main on 2026-12-06, manifest version `0.4.3`) and Images
+[`ea27d5847bce68e8340e3456b23fdf1d6e1662f4`](https://github.com/psvensson/lagrange/commit/ea27d5847bce68e8340e3456b23fdf1d6e1662f4)
+(main on 2026-12-07, manifest version `0.4.3`) and Images
 `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7`, starts three separate processes on
 one physical host, and follows the documented local research topology with
 three distinct modeled host identities and a seed-only declared host count of

@@ -63,10 +63,18 @@ test('wrong actual revision and a nested directory cannot acquire source admissi
   }
 });
 
-test('the previous 0.4.2 source identity is refused independently by commit and manifest', async (t) => {
-  const priorHead = await sourceFixture(t, {revision: '22b502ad77784f4c7b1ca9d082c6c86cbc9ac778'});
-  await assert.rejects(admitRuntimeSelection(priorHead.options, {executeGit: priorHead.executeGit}),
-    /Lagrange checkout must be/);
+test('source admission refuses obsolete commits even with the current manifest', async (t) => {
+  for (const revision of [
+    '22b502ad77784f4c7b1ca9d082c6c86cbc9ac778',
+    '1fa3d38a02b668e35f59355175af7e2c2eea47fc',
+  ]) {
+    const f = await sourceFixture(t, {revision});
+    await assert.rejects(admitRuntimeSelection(f.options, {executeGit: f.executeGit}),
+      /Lagrange checkout must be/);
+  }
+});
+
+test('source admission refuses the previous 0.4.2 manifest at the admitted commit', async (t) => {
   const priorManifest = await sourceFixture(t, {manifest: {...MANIFEST, version: '0.4.2'}});
   await assert.rejects(admitRuntimeSelection(priorManifest.options, {executeGit: priorManifest.executeGit}),
     /must expose src\/public-api.js/);

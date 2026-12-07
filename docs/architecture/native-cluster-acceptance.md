@@ -1,7 +1,13 @@
 # Native cluster acceptance
 
-The source development gate selects Lagrange main at `1fa3d38a` (2026-12-06)
+The source development gate selects Lagrange main at `ea27d584` (2026-12-07)
 and Images `dc4266c`. Each OE head runs the journey with its pinned pair.
+
+The December 6 trial at Lagrange `1fa3d38a` and Images `dc4266c` reached
+GTK navigation, revoked authority and verified matching snapshots. The second
+joiner was still waiting for its public `runtime.stop()` call at the 10-second
+worker ceiling. The December 7 trial uses the same topology and deadlines.
+[December 6 source run](https://github.com/psvensson/lagrange-object-environment/actions/runs/47683843759)
 
 The first accepted source-development local research journey passed on
 2026-11-29 at [OE PR #116](https://github.com/psvensson/lagrange-object-environment/pull/116)
@@ -27,7 +33,7 @@ process proofs retain their narrower scope.
 
 | Lane | Trigger | Exact runtime identity | Images |
 | --- | --- | --- | --- |
-| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `1fa3d38a02b668e35f59355175af7e2c2eea47fc`, manifest version `0.4.3` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `Native source development / native-source-development` | Pull requests and pushes to `main` | Source `ea27d5847bce68e8340e3456b23fdf1d6e1662f4`, manifest version `0.4.3` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | `Published package acceptance (manual) / published-native-cluster` | Explicit `workflow_dispatch` | Locked `lagrange-server@0.4.0`, gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 This is a deliberate development-acceptance contract. The manual package proof
@@ -109,7 +115,7 @@ ignored source additions, the tracked lock and the declared public entry.
 Installed root dependencies are permitted. Source mode does not resolve the
 published package; failures do not select an alternative backend.
 
-The December 6 selection pins upstream main by commit. The November 29
+The December 7 selection pins upstream main by commit. The November 29
 performance measurements and the first accepted local native run used the
 previous pin, `22b502ad`. See the [accepted source record](#first-accepted-local-research-journey-2026-11-29)
 for its timings and the [upstream GCP report](https://github.com/psvensson/lagrange/blob/e83dfd2d371e45ddd288829568d76744fa0ce448/docs/development/handover-2026-11-28/reports/ab-gcp-comparison-report.md)
@@ -165,7 +171,7 @@ Workers start sequentially. The cohort requires exactly the expected three
 active node IDs and retains all worker liveness checks. It then reads only the
 seed's public `/readyz`, because that node's application handle installs and
 serves the graph. The
-[pinned public probe contract](https://github.com/psvensson/lagrange/blob/1fa3d38a02b668e35f59355175af7e2c2eea47fc/docs/bootstrap-readiness-probes.md)
+[pinned public probe contract](https://github.com/psvensson/lagrange/blob/ea27d5847bce68e8340e3456b23fdf1d6e1662f4/docs/bootstrap-readiness-probes.md)
 owns readiness. OE does not infer it from membership, leases or private
 publication rows.
 

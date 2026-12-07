@@ -1,6 +1,6 @@
 # Isolated native viewer deployment
 
-The local launcher uses Lagrange main `1fa3d38a` (2026-12-06, manifest
+The local launcher uses Lagrange main `ea27d584` (2026-12-07, manifest
 `0.4.3`) with Images `dc4266c`. The table below gives the full checkout IDs.
 
 The first accepted source-development local research journey passed at
@@ -55,7 +55,7 @@ The launcher admits one explicit identity pair, defined by
 
 | Choice | Lagrange identity | Images checkout |
 | --- | --- | --- |
-| `--lagrange-checkout PATH --host-id NAME` | Source commit `1fa3d38a02b668e35f59355175af7e2c2eea47fc`, manifest version `0.4.3` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
+| `--lagrange-checkout PATH --host-id NAME` | Source commit `ea27d5847bce68e8340e3456b23fdf1d6e1662f4`, manifest version `0.4.3` | `dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7` |
 | No source option | Locked `lagrange-server@0.4.0`, package gitHead `07206ba1c8bb396f4eb097a753915bb34580d824` | `caf72f26d6a28a6901aea876a49d22311e29cf21` |
 
 Source selection never resolves the installed package. A missing or invalid
