@@ -3,7 +3,7 @@ import {createServer as httpsServer} from 'node:https';
 import {isIP} from 'node:net';
 import {
   IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL, IMAGE_EDIT_PROTOCOL, MAX_REQUEST_BYTES,
-  imageReadErrorResponse, imageReadFailure, imageReadFailureCode, imageReadSuccess,
+  hasEditableText, imageReadErrorResponse, imageReadFailure, imageReadFailureCode, imageReadSuccess,
   parseImageReadRequest, positiveInteger, validateImageReadPrincipal,
 } from '../../src/image-read-connection.js';
 
@@ -248,15 +248,21 @@ async function createImageReadService({
             result = record;
             if (protocol === IMAGE_EDIT_PROTOCOL) {
               const applicable = input.objectId === editObjectId
-                && Object.hasOwn(record.slots, editableSlot) && record.slots[editableSlot]?.kind === 'text';
+                && hasEditableText(record, editableSlot);
               result = {record, editableSlot: applicable ? editableSlot : null};
             }
             break;
           }
-          case 'edit-text-slot':
+          case 'edit-text-slot': {
             if (input.expectedPrincipal !== principal) return failure('AUTHENTICATION');
             if (input.objectId !== editObjectId || input.slot !== editableSlot) return failure('DENIED');
+            const shown = await objectReader.read({objectId: editObjectId, authority});
+            checkLive();
+            if (!hasEditableText(shown, editableSlot)) return failure('DENIED');
             try {
+              if (shown.versionToken !== input.versionToken) {
+                mutation.rejectMismatchedVersion({objectId: editObjectId, versionToken: input.versionToken, authority});
+              }
               await mutation.mutate({subject: {kind: 'ref', imageId, objectId: editObjectId},
                 field: {slot: editableSlot}, text: input.text, versionToken: input.versionToken, authority});
             } catch (error) {
@@ -266,6 +272,7 @@ async function createImageReadService({
             }
             result = null;
             break;
+          }
         }
         checkLive();
         return imageReadSuccess(result, {protocol, principal});

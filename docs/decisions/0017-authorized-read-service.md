@@ -86,7 +86,7 @@ The client opts in with `authenticatedSession: true, textSlotEditing: true`
 and a bound image. Opening returns only the principal and a null wire result.
 A successful v3 object read returns `{record, editableSlot}`. The record comes
 from the ordinary authorized object read. Only a read of the bound target
-discloses the mapped slot. Other readable objects return null for that slot.
+discloses the mapped slot when the authorized record contains a text value there. Other readable objects return null for that slot.
 An unsuccessful read discloses neither a locator nor a slot. The slot describes
 where the command applies, and the per-request Images authority decides whether
 it may execute.
@@ -99,7 +99,7 @@ principal for exact equality *before* invoking the admitted mutation. A mismatch
 returns the fixed authentication failure and fences the client. The service
 passes the caller's exact displayed nonempty token to Images. The only success
 acknowledgement is null. The v3 edit's fixed HTTP 409 `CONFLICT` response
-represents the Images mutation lane's stale-token refusal. A client must reread
+covers a displayed version mismatch and a concurrent Images CAS refusal. Before dispatch the service rereads under the same authority, requires an existing text value and matches the displayed token. The bound mutation adapter delegates write authority and token scope validation to Images before reporting a mismatch. The executor checks both again at the actual write. A client must reread
 under current authority to present the current value after a success or conflict.
 
 A timeout or lost response can coexist with a later commit. Each edit is sent

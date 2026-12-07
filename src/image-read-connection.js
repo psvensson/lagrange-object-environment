@@ -114,14 +114,18 @@ function parseImageReadResponse(response, protocol, operation) {
   throw imageReadFailure('INVALID_RESPONSE');
 }
 
+function hasEditableText(record, slot) {
+  return typeof slot === 'string' && slot.length > 0 && Object.hasOwn(record.slots, slot)
+    && record.slots[slot]?.kind === 'text' && typeof record.slots[slot].value === 'string';
+}
+
 function editObjectResult(result) {
   if (!exactKeys(result, ['record', 'editableSlot'])) throw imageReadFailure('INVALID_RESPONSE');
   const {record, editableSlot} = result;
   if (!exactKeys(record, ['slots', 'indexed', 'versionToken'])
       || !record.slots || typeof record.slots !== 'object' || Array.isArray(record.slots)
       || !Array.isArray(record.indexed) || typeof record.versionToken !== 'string' || !record.versionToken
-      || (editableSlot !== null && (typeof editableSlot !== 'string' || !editableSlot
-        || !Object.hasOwn(record.slots, editableSlot) || record.slots[editableSlot]?.kind !== 'text'))) throw imageReadFailure('INVALID_RESPONSE');
+      || (editableSlot !== null && !hasEditableText(record, editableSlot))) throw imageReadFailure('INVALID_RESPONSE');
   return Object.freeze({record, editableSlot});
 }
 
@@ -264,6 +268,7 @@ function createImageReadConnection({request, authenticatedSession = false, textS
 }
 
 export {
+  hasEditableText,
   IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL, IMAGE_EDIT_PROTOCOL, MAX_REQUEST_BYTES, createImageReadConnection, imageReadFailure, imageReadFailureCode,
   imageReadErrorResponse, imageReadSuccess, parseImageReadRequest, positiveInteger, validateImageReadPrincipal,
 };

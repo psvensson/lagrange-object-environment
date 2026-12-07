@@ -82,9 +82,7 @@ test('one v3 edit uses real Images CAS and authority; distinct reader observes i
   const committed = await f.history();
   await assert.rejects(bob.editTextSlot({...edit(shown.record.versionToken), text: 'stale overwrite'}),
     {name: 'ObjectMutationConflictError', code: 'IMAGE_READ_CONFLICT', message: 'The displayed object has changed.'});
-  assert.equal(invoked.length, 2);
-  assert.equal(invoked[1].authority, f.contexts.get('bob'));
-  assert.equal(invoked[1].versionToken, shown.record.versionToken);
+  assert.equal(invoked.length, 1, 'a version mismatch cannot reach a write');
   assert.deepEqual(await bob.readObject(target), current);
   assert.deepEqual(await f.history(), committed);
 });
@@ -105,6 +103,15 @@ test('the configured object stays readable when its mapped field is absent or po
   const reference = await c.readObject(target);
   assert.equal(reference.editableSlot, null);
   assert.deepEqual(reference.record.slots.title, ref);
+  for (const value of [ref, api.integerValue(12)]) {
+    await images.putObject(IMAGE, {id: target.objectId, shape: api.objectRef(IMAGE, 'shape'),
+      slots: {title: value, ref}, indexed: []});
+    const shown = await c.readObject(target);
+    assert.equal(shown.editableSlot, null);
+    const before = await f.history();
+    await assert.rejects(c.editTextSlot(edit(shown.record.versionToken)), {code: 'IMAGE_READ_DENIED'});
+    assert.deepEqual(await f.history(), before);
+  }
   assert.equal(c.signal.aborted, false);
 });
 
