@@ -295,7 +295,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       if (signal && (presentation.subject?.objectId !== ref.objectId || presentation.subject.imageId !== ref.imageId)) {
         throw new Error('Selected observation reread returned a different subject');
       }
-      const context = {...(presentation.context ?? {}), writable};
+      const context = {...(presentation.context ?? {}), writable: result.writableSlots ?? writable};
       const descriptor = toDescriptor({...presentation, context});
       // The old display may be edited while the read waits, but never while a
       // replacement attach is outstanding. A stale completion cannot revive it.
@@ -340,7 +340,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           viewDescriptor: descriptorFor(NAVIGATOR_VIEW_ID),
           presentationDescriptor: toDescriptor(rootPresentation, {kind: 'navigator'}),
         });
-        const context = {...(rootPresentation.context ?? {}), writable};
+        const context = {...(rootPresentation.context ?? {}), writable: result.writableSlots ?? writable};
         const descriptor = toDescriptor({...rootPresentation, context});
         await compositor.openView({
           viewId: INSPECTOR_VIEW_ID,

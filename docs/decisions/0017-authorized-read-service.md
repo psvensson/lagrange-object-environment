@@ -101,6 +101,15 @@ acknowledgement is null. The v3 edit's fixed HTTP 409 `CONFLICT` response
 covers a displayed version mismatch and a concurrent Images CAS refusal. Before dispatch the service rereads under the same authority, requires an existing text value and matches the displayed token. The bound mutation adapter delegates write authority and token scope validation to Images before reporting a mismatch. The executor checks both again at the actual write. A client must reread
 under current authority to present the current value after a success or conflict.
 
+The remote adapter returns the exact object record to Theme and other ordinary
+readers. Its navigation operation retrieves the record and applicable slots
+together in a single request. ObjectNavigator passes that list alongside the
+version token. EnvironmentShell projects it only onto the inspector descriptor
+from that read. A second object with an identically named field has its own
+applicability. The remote Command uses the normal dispatcher and returns the
+acknowledged object ID, so a completed edit is distinguishable from an unrouted
+intent. An acknowledgment contains no replacement display value or token.
+
 A timeout or lost response can coexist with a later commit. Each edit is sent
 once. The server retains admission through actual mutation settlement and
 suppresses late delivery. A concurrent read while an ambiguous mutation remains
