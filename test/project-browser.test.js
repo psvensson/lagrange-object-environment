@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {controlledObservation} from './support/controlled-observation.js';
 
 import {Perspective, Presentation} from '../src/model.js';
 import {createPresentationRegistry} from '../src/presentation-registry.js';
@@ -75,14 +76,16 @@ function registryWithProjectProvider() {
   return registry;
 }
 
-function idleObservation(signal, {started} = {}) {
-  return (async function* observe() {
-    if (started) started.resolve();
-    await new Promise((resolve) => {
-      if (signal.aborted) resolve();
-      else signal.addEventListener('abort', resolve, {once: true});
-    });
-  })();
+const subject = createProjectSubject({imageId: 'img', projectId: 'p'});
+
+function projectFixture(readProject, compositor = fakeCompositor()) {
+  const adapter = {projectWritableFields: ['name'], readProject};
+  const browser = createProjectBrowser({adapter, compositor, presentationRegistry: registryWithProjectProvider()});
+  return {browser, compositor};
+}
+
+function liveOptions(feed, callbacks = {}) {
+  return {openObservation: () => feed.lease, signal: new AbortController().signal, ...callbacks};
 }
 
 test('Project provider preserves the canonical descriptor and identity includes Image + Project', async () => {
@@ -91,7 +94,6 @@ test('Project provider preserves the canonical descriptor and identity includes 
   ]);
   const adapter = {
     projectWritableFields: ['name'], readProject: async () => read(canonical),
-    observe: () => idleObservation(new AbortController().signal),
   };
   const browser = createProjectBrowser({
     adapter, presentationRegistry: registryWithProjectProvider(), compositor: fakeCompositor(),
@@ -112,7 +114,7 @@ test('Project provider preserves the canonical descriptor and identity includes 
 test('ProjectBrowser alone enforces exact-one Project presentation selection and surfaces provider failures', async () => {
   const subject = createProjectSubject({imageId: 'img', projectId: 'p'});
   const canonical = project('p', 'P');
-  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical), observe: () => idleObservation(new AbortController().signal)};
+  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical)};
 
   const none = createPresentationRegistry();
   none.register({id: 'broken-project', present() { throw new Error('provider broke'); }});
@@ -158,207 +160,278 @@ test('Project member resolver uses the current descriptor index while stable key
   }
 });
 
-test('follow rereads and explicit refresh share one lane, so the later explicit refresh wins', async () => {
-  const followRead = deferred();
-  const followReadStarted = deferred();
-  const observationReleased = deferred();
-  let reads = 0;
-  const descriptors = [
-    project('p', 'open'),
-    project('p', 'follow-old'),
-    project('p', 'explicit-new'),
-  ];
-  const adapter = {
-    projectWritableFields: ['name'], async readProject() {
-      const index = reads++;
-      if (index === 1) {
-        followReadStarted.resolve();
-        return followRead.promise;
-      }
-      return read(descriptors[index]);
-    },
-    observe(_imageId, {signal}) {
-      return (async function* changes() {
-        yield {type: 'record.put', objectId: 'opaque-project-root'};
-        await new Promise((resolve) => {
-          observationReleased.resolve();
-          signal.addEventListener('abort', resolve, {once: true});
-        });
-      })();
-    },
-  };
-  const compositor = fakeCompositor();
-  const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
-  await browser.open(createProjectSubject({imageId: 'img', projectId: 'p'}));
-  const follow = browser.follow({observationBlockId: 'observe'});
-  await followReadStarted.promise;
-  const explicit = browser.refresh();
-  followRead.resolve(read(descriptors[1]));
-  await explicit;
-
-  assert.equal(compositor.descriptor(PROJECT_VIEW_ID).parameters.project.name, 'explicit-new');
-  assert.deepEqual(
-    compositor.calls().filter(({kind}) => kind === 'present')
-      .map(({presentationDescriptor}) => presentationDescriptor.parameters.project.name),
-    ['follow-old', 'explicit-new'],
-    'serialized invocation order prevents the slower follow from overwriting the later refresh',
-  );
-  follow.stop();
-  await follow.done;
-  await observationReleased.promise;
-});
-
-test('stopping follow releases its unresolved read and suppresses every late effect', async () => {
-  const staleRead = deferred();
-  const staleReadStarted = deferred();
-  const explicitReadStarted = deferred();
-  let reads = 0;
-  let updates = 0;
-  const adapter = {
-    projectWritableFields: ['name'], async readProject() {
-      reads += 1;
-      if (reads === 1) return read(project('p', 'Open'));
-      if (reads === 2) {
-        staleReadStarted.resolve();
-        return staleRead.promise;
-      }
-      explicitReadStarted.resolve();
-      return read(project('p', 'Explicit'));
-    },
-    observe(_imageId, {signal}) {
-      return (async function* changes() {
-        yield {type: 'record.put', objectId: 'opaque'};
-        await new Promise((resolve) => signal.addEventListener('abort', resolve, {once: true}));
-      })();
-    },
-  };
-  const compositor = fakeCompositor();
-  const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
-  await browser.open(createProjectSubject({imageId: 'img', projectId: 'p'}));
-  const follow = browser.follow({
-    observationBlockId: 'observe',
-    onUpdate() { updates += 1; },
+test('anchoring a live generation before its first read replays a write during startup', async () => {
+  const held = deferred(), started = deferred(), updated = deferred();
+  const feed = controlledObservation();
+  const authority = {};
+  let reads = 0, anchored = false;
+  const {browser, compositor} = projectFixture(async options => {
+    assert.equal(options.authority, authority);
+    if (++reads === 1) return read(project('p', 'Static'), 'static');
+    if (reads === 2) {
+      started.resolve();
+      const snapshot = read(project('p', 'Before write'), 'before');
+      await held.promise;
+      return snapshot;
+    }
+    return read(project('p', 'After write'), 'after');
   });
-  await staleReadStarted.promise;
+  const staticallyOpened = await browser.open(subject, {authority});
+  const handle = browser.open(subject, {authority, live: liveOptions(feed, {
+    openObservation(request) {
+      assert.deepEqual(Object.keys(request).sort(), ['imageId', 'signal']);
+      assert.equal(request.imageId, subject.imageId);
+      anchored = true;
+      return feed.lease;
+    },
+    onUpdate(descriptor, change) { updated.resolve({descriptor, change}); },
+  })});
+  assert.ok(Object.isFrozen(handle));
+  assert.deepEqual(Object.keys(handle).sort(), ['done', 'ready', 'stop']);
+  assert.equal(browser.tokenFor(staticallyOpened.presentationDescriptor), null);
+  await started.promise;
+  assert.equal(anchored, true, 'the write during the read must be after the anchor');
+  const write = {kind: 'object.put', objectId: 'unrelated-readable-record'};
+  feed.emit(write);
+  held.resolve();
+  const initial = await handle.ready;
+  assert.equal(initial.presentationDescriptor.parameters.project.name, 'Before write');
+  const {descriptor, change} = await updated.promise;
+  assert.equal(change, write);
+  assert.equal(descriptor, compositor.liveView(PROJECT_VIEW_ID).presentationDescriptor);
+  assert.equal(descriptor.parameters.project.name, 'After write');
+  assert.equal(browser.tokenFor(descriptor), 'after');
+  assert.equal(browser.tokenFor(initial.presentationDescriptor), null);
+  handle.stop();
+  await handle.done;
+});
 
-  follow.stop();
-  await follow.done;
+test('follow rereads and explicit refresh share one lane, so the later explicit refresh wins', async () => {
+  const held = deferred(), started = deferred();
+  const feed = controlledObservation();
+  let reads = 0;
+  const {browser, compositor} = projectFixture(async () => {
+    if (++reads === 2) {
+      started.resolve();
+      await held.promise;
+      return read(project('p', 'follow-old'));
+    }
+    return read(project('p', reads === 1 ? 'open' : 'explicit-new'));
+  });
+  const handle = browser.open(subject, {live: liveOptions(feed)});
+  await handle.ready;
+  feed.emit({kind: 'object.put'});
+  await started.promise;
   const explicit = browser.refresh();
-  await explicitReadStarted.promise;
+  held.resolve();
   await explicit;
-  assert.equal(compositor.descriptor(PROJECT_VIEW_ID).parameters.project.name, 'Explicit',
-    'a later explicit refresh completes while the stopped read remains unresolved');
-
-  staleRead.resolve(read(project('p', 'Late stale follow')));
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(compositor.descriptor(PROJECT_VIEW_ID).parameters.project.name, 'Explicit');
-  assert.equal(updates, 0, 'a stopped follow never reports the late read');
-  assert.deepEqual(
-    compositor.calls().filter(({kind}) => kind === 'present')
-      .map(({presentationDescriptor}) => presentationDescriptor.parameters.project.name),
-    ['Explicit'],
-    'a stopped follow never presents the late read',
-  );
+  assert.deepEqual(compositor.calls().filter(c => c.kind === 'present')
+    .map(c => c.presentationDescriptor.parameters.project.name), ['follow-old', 'explicit-new']);
+  handle.stop();
+  await handle.done;
 });
 
-test('replacement open bypasses an unresolved old follow read and fails with no stale view', async () => {
-  const oldRead = deferred();
-  const oldReadStarted = deferred();
-  const replacementReadStarted = deferred();
-  let reads = 0;
-  let observationIterations = 0;
-  const adapter = {
-    projectWritableFields: ['name'], async readProject({projectId}) {
-      reads += 1;
-      if (reads === 1) return read(project('old', 'Old'));
-      if (reads === 2) {
-        oldReadStarted.resolve();
-        return oldRead.promise;
+for (const replacement of ['refresh after stop', 'successful replacement', 'denied replacement']) {
+  test(`${replacement} can finish while the old live read is still held`, async () => {
+    const held = deferred(), started = deferred();
+    const feed = controlledObservation();
+    let reads = 0, updates = 0;
+    const {browser, compositor} = projectFixture(async ({projectId}) => {
+      if (++reads === 2) {
+        started.resolve();
+        return held.promise;
       }
-      replacementReadStarted.resolve();
-      throw Object.assign(new Error(`denied ${projectId}`), {name: 'AuthorityError'});
-    },
-    observe(_imageId, {signal}) {
-      return (async function* changes() {
-        observationIterations += 1;
-        yield {type: 'record.put', objectId: 'opaque'};
-        await new Promise((resolve) => signal.addEventListener('abort', resolve, {once: true}));
-        observationIterations += 1;
-      })();
-    },
-  };
-  const compositor = fakeCompositor();
-  const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
-  await browser.open(createProjectSubject({imageId: 'a', projectId: 'old'}));
-  const oldFollow = browser.follow({observationBlockId: 'observe'});
-  await oldReadStarted.promise;
+      if (projectId === 'denied') throw new Error('denied');
+      return read(project(projectId, `read ${reads}`), `token ${reads}`);
+    });
+    const handle = browser.open(subject, {live: liveOptions(feed, {onUpdate() { updates++; }})});
+    const old = await handle.ready;
+    feed.emit({kind: 'object.put'});
+    await started.promise;
+    let next;
+    if (replacement === 'refresh after stop') {
+      handle.stop();
+      next = browser.refresh();
+    } else {
+      const projectId = replacement === 'denied replacement' ? 'denied' : 'other';
+      next = browser.open(createProjectSubject({imageId: 'other-image', projectId}));
+      assert.equal(browser.activeSubject(), null);
+    }
+    assert.equal(browser.tokenFor(old.presentationDescriptor), null);
+    const expected = replacement === 'denied replacement'
+      ? await assert.rejects(next, /denied/).then(() => null) : (await next).presentationDescriptor;
+    await handle.done;
+    assert.equal(feed.stopped(), true);
+    assert.equal(compositor.descriptor(PROJECT_VIEW_ID), expected);
+    if (expected) assert.equal(browser.tokenFor(expected), 'token 3');
+    const before = compositor.calls();
+    held.resolve(read(project('p', 'stale')));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(compositor.calls(), before);
+    assert.equal(updates, 0);
+  });
+}
 
-  const replacement = browser.open(createProjectSubject({imageId: 'b', projectId: 'denied'}));
-  let oldDoneSettled = false;
-  await oldFollow.done.then(() => { oldDoneSettled = true; });
-  assert.equal(oldDoneSettled, true, 'replacement acknowledges the old follow stop before its read can finish');
-  assert.equal(browser.activeSubject(), null, 'replacement clears old active identity immediately');
-
-  await replacementReadStarted.promise;
-  assert.equal(compositor.viewStatus(PROJECT_VIEW_ID), null,
-    'the old view closes and replacement read starts while the stale read remains unresolved');
-  await assert.rejects(replacement, (error) => error?.name === 'AuthorityError');
-  assert.equal(compositor.viewStatus(PROJECT_VIEW_ID), null,
-    'failed replacement closes the old view and admits no new one');
-  assert.equal(browser.activeSubject(), null);
-
-  oldRead.resolve(read(project('old', 'Late old result')));
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(compositor.viewStatus(PROJECT_VIEW_ID), null,
-    'the late stale descriptor cannot reopen or present a Project view');
-  assert.equal(observationIterations, 1, 'the stopped old iterator performs no later observation iteration');
+test('close fences a held acquisition, retires a late lease, and waits for its receipt', async () => {
+  const opening = deferred(), began = deferred(), retiring = deferred(), acknowledged = deferred();
+  const feed = controlledObservation(() => { retiring.resolve(); return acknowledged.promise; });
+  let reads = 0;
+  const {browser, compositor} = projectFixture(() => { reads++; return read(project('p', 'P')); });
+  const handle = browser.open(subject, {live: liveOptions(feed, {
+    openObservation({signal}) { began.resolve(signal); return opening.promise; },
+  })});
+  const signal = await began.promise;
+  const closed = browser.close();
+  assert.equal(browser.close(), closed);
+  assert.equal(signal.aborted, true);
+  await assert.rejects(handle.ready, {name: 'AbortError'});
+  let closedAlready = false;
+  closed.then(() => { closedAlready = true; });
+  opening.resolve(feed.lease);
+  await retiring.promise;
+  assert.equal(closedAlready, false);
+  acknowledged.resolve();
+  await Promise.all([closed, handle.done]);
+  assert.equal(reads, 0);
+  assert.deepEqual(compositor.calls(), []);
 });
 
-test('successful replacement bypasses an unresolved old follow read and admits only the new subject', async () => {
-  const oldRead = deferred();
-  const oldReadStarted = deferred();
-  const replacementReadStarted = deferred();
-  let reads = 0;
-  const adapter = {
-    projectWritableFields: ['name'], async readProject() {
-      reads += 1;
-      if (reads === 1) return read(project('old', 'Old'));
-      if (reads === 2) {
-        oldReadStarted.resolve();
-        return oldRead.promise;
+test('close during the anchored initial read releases the lane before the lower read settles', async () => {
+  const held = deferred(), started = deferred();
+  const feed = controlledObservation();
+  const {browser, compositor} = projectFixture(() => { started.resolve(); return held.promise; });
+  const handle = browser.open(subject, {live: liveOptions(feed)});
+  await started.promise;
+  const closed = browser.close();
+  assert.equal(feed.stopped(), true);
+  await assert.rejects(handle.ready, {name: 'AbortError'});
+  await Promise.all([closed, handle.done]);
+  held.reject(new Error('late read'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(compositor.calls(), []);
+});
+
+for (const stage of ['initial', 'refresh']) {
+  for (const outcome of ['reject', 'exhaust']) {
+    test(`lease receipt can ${outcome} independently during a held ${stage} read`, async () => {
+      const held = deferred(), started = deferred(), receipt = deferred();
+      const feed = controlledObservation();
+      const failure = Object.assign(new Error('independent transport failure'), {name: 'AbortError'});
+      const reported = [];
+      let reads = 0;
+      const {browser, compositor} = projectFixture(({projectId}) => {
+        if (++reads === (stage === 'initial' ? 1 : 2)) {
+          started.resolve();
+          return held.promise;
+        }
+        return read(project(projectId, projectId), projectId);
+      });
+      const handle = browser.open(subject, {live: liveOptions(feed, {
+        openObservation: () => ({...feed.lease, done: receipt.promise}),
+        onError: error => reported.push(error),
+      })});
+      let old;
+      if (stage === 'refresh') {
+        old = (await handle.ready).presentationDescriptor;
+        feed.emit({kind: 'object.put'});
       }
-      replacementReadStarted.resolve();
-      return read(project('new', 'New'));
-    },
-    observe(_imageId, {signal}) {
-      return (async function* changes() {
-        yield {type: 'record.put', objectId: 'opaque'};
-        await new Promise((resolve) => signal.addEventListener('abort', resolve, {once: true}));
-      })();
-    },
-  };
-  const compositor = fakeCompositor();
-  const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
-  await browser.open(createProjectSubject({imageId: 'a', projectId: 'old'}));
-  const oldFollow = browser.follow({observationBlockId: 'observe'});
-  await oldReadStarted.promise;
-  const replacement = browser.open(createProjectSubject({imageId: 'b', projectId: 'new'}));
-  await oldFollow.done;
-  await replacementReadStarted.promise;
-  await replacement;
+      await started.promise;
+      if (outcome === 'reject') receipt.reject(failure);
+      else receipt.resolve();
+      const check = outcome === 'reject' ? error => error === failure : /ended unexpectedly/;
+      if (stage === 'initial') await assert.rejects(handle.ready, check);
+      await assert.rejects(handle.done, check);
+      assert.equal(reported.length, 1);
+      if (outcome === 'reject') assert.equal(reported[0], failure);
+      if (old) assert.equal(browser.tokenFor(old), null);
+      assert.equal(feed.stopped(), true);
+      const replacement = await browser.open(createProjectSubject({imageId: 'img', projectId: 'new'}));
+      held.reject(new Error('late failure'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(compositor.descriptor(PROJECT_VIEW_ID), replacement.presentationDescriptor);
+      assert.equal(browser.tokenFor(replacement.presentationDescriptor), 'new');
+      assert.equal(reported.length, 1);
+    });
+  }
+}
 
-  assert.deepEqual(browser.activeSubject(), {kind: 'project', imageId: 'b', projectId: 'new'});
-  assert.deepEqual(compositor.descriptor(PROJECT_VIEW_ID).subject,
-    {kind: 'project', imageId: 'b', projectId: 'new'});
+for (const stage of ['openView', 'presentOn']) {
+  test(`external abort fences immediately while done and close join admitted ${stage}`, async () => {
+    const held = deferred(), started = deferred(), controller = new AbortController();
+    const base = fakeCompositor(), feed = controlledObservation();
+    const compositor = {...base, async [stage](...args) {
+      started.resolve();
+      await held.promise;
+      return base[stage](...args);
+    }};
+    const {browser} = projectFixture(() => read(project('p', 'P')), compositor);
+    let updates = 0;
+    const handle = browser.open(subject, {live: liveOptions(feed, {
+      signal: controller.signal, onUpdate() { updates++; },
+    })});
+    if (stage === 'presentOn') {
+      await handle.ready;
+      feed.emit({kind: 'object.put'});
+    }
+    await started.promise;
+    controller.abort();
+    assert.equal(feed.stopped(), true);
+    assert.equal(browser.tokenFor(base.descriptor(PROJECT_VIEW_ID)), null);
+    if (stage === 'openView') await assert.rejects(handle.ready, {name: 'AbortError'});
+    const closing = browser.close();
+    let closed = false, done = false;
+    closing.then(() => { closed = true; });
+    handle.done.then(() => { done = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(done, false);
+    assert.equal(closed, false);
+    held.resolve();
+    await Promise.all([closing, handle.done]);
+    assert.equal(base.descriptor(PROJECT_VIEW_ID), null);
+    assert.equal(updates, 0);
+  });
+}
 
-  oldRead.resolve(read(project('old', 'Late old result')));
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.deepEqual(compositor.descriptor(PROJECT_VIEW_ID).subject,
-    {kind: 'project', imageId: 'b', projectId: 'new'},
-    'the late stale descriptor cannot overwrite the replacement');
+test('independent read failure and reporting/retirement failures stay observable', async () => {
+  const readFailure = Object.assign(new Error('read aborted independently'), {name: 'AbortError'});
+  const reportFailure = new Error('report failed'), stopFailure = new Error('retire failed');
+  const feed = controlledObservation(() => { throw stopFailure; });
+  const {browser} = projectFixture(() => { throw readFailure; });
+  const reported = [];
+  const handle = browser.open(subject, {live: liveOptions(feed, {
+    onError(error) { reported.push(error); throw reportFailure; },
+  })});
+  await assert.rejects(handle.ready, e => e === readFailure);
+  await assert.rejects(handle.done, e => e instanceof AggregateError && e.cause === readFailure
+    && e.errors[0] === readFailure && e.errors[1] === reportFailure && e.errors[2] === stopFailure);
+  assert.deepEqual(reported, [readFailure]);
+});
+
+test('a failed live update callback reports once and retires its Project lease', async () => {
+  const feed = controlledObservation(), failure = new Error('update callback failed');
+  const reported = [];
+  const {browser, compositor} = projectFixture(() => read(project('p', 'P')));
+  const handle = browser.open(subject, {live: liveOptions(feed, {
+    onUpdate: async () => { throw failure; },
+    onError: error => reported.push(error),
+  })});
+  await handle.ready;
+  feed.emit({kind: 'object.put'});
+  await assert.rejects(handle.done, e => e === failure);
+  assert.deepEqual(reported, [failure]);
+  assert.equal(feed.stopped(), true);
+  assert.equal(browser.tokenFor(compositor.descriptor(PROJECT_VIEW_ID)), null);
+});
+
+test('unexpected iterator exhaustion retires the live view and invalidates its token', async () => {
+  const feed = controlledObservation();
+  const {browser} = projectFixture(() => read(project('p', 'P')));
+  const handle = browser.open(subject, {live: liveOptions(feed)});
+  const {presentationDescriptor} = await handle.ready;
+  feed.end();
+  await assert.rejects(handle.done, /ended unexpectedly/);
+  assert.equal(browser.tokenFor(presentationDescriptor), null);
+  assert.equal(feed.stopped(), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -370,7 +443,7 @@ test('B3: after open() the token is paired with the exact displayed descriptor a
   const {semanticUiForPresentation} = await import('../src/semantic-ui.js');
   const {encodePresentations} = await import('../src/perspective-projection.js');
   const canonical = project('p', 'P', [Object.freeze({key: 'k', role: 'r', target: ref('img', 't')})]);
-  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok-SECRET-1'), observe: () => idleObservation(new AbortController().signal)};
+  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok-SECRET-1')};
   const compositor = fakeCompositor();
   const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
   const subject = createProjectSubject({imageId: 'img', projectId: 'p'});
@@ -401,7 +474,7 @@ test('B3: after open() the token is paired with the exact displayed descriptor a
 
 test('F4/B7: only the exact paired object yields a token — a structurally equal copy, a foreign re-open of project-view, and a closed view all yield null', async () => {
   const canonical = project('p', 'P');
-  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok-1'), observe: () => idleObservation(new AbortController().signal)};
+  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok-1')};
   const compositor = fakeCompositor();
   const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
   const subject = createProjectSubject({imageId: 'img', projectId: 'p'});
@@ -424,7 +497,6 @@ test('B4: refresh replaces descriptor AND token together; the old descriptor los
   let reads = 0;
   const adapter = {
     projectWritableFields: ['name'], readProject: async () => { reads += 1; return read(project('p', `P${reads}`), `tok-${reads}`); },
-    observe: () => idleObservation(new AbortController().signal),
   };
   const compositor = fakeCompositor();
   const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
@@ -447,7 +519,6 @@ test('B5/B6/F3: replacing the active Project clears the old token BEFORE the rep
       if (reads === 2) return gate.promise; // the replacement read, gated
       throw Object.assign(new Error(`denied ${projectId}`), {name: 'AuthorityError'});
     },
-    observe: () => idleObservation(new AbortController().signal),
   };
   const compositor = fakeCompositor();
   const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
@@ -468,7 +539,7 @@ test('B5/B6/F3: replacing the active Project clears the old token BEFORE the rep
   const rejecting = fakeCompositor();
   const failingCompositor = {...rejecting, openView: async () => { throw new Error('attach failed'); }};
   const browser2 = createProjectBrowser({
-    adapter: {projectWritableFields: ['name'], readProject: async () => read(project('p', 'P'), 'tok-x'), observe: () => idleObservation(new AbortController().signal)},
+    adapter: {projectWritableFields: ['name'], readProject: async () => read(project('p', 'P'), 'tok-x')},
     presentationRegistry: registryWithProjectProvider(), compositor: failingCompositor,
   });
   await assert.rejects(browser2.open(createProjectSubject({imageId: 'img', projectId: 'p'})), /attach failed/);
@@ -483,7 +554,7 @@ test('ATTACH LOSS with the REAL Compositor: a project view that becomes lost (it
   const rendererAdapter = createFakeRendererAdapter();
   const compositor = createCompositor({rendererAdapter});
   const canonical = project('p', 'P');
-  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok-live'), observe: () => idleObservation(new AbortController().signal)};
+  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok-live')};
   const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
   const {presentationDescriptor} = await browser.open(createProjectSubject({imageId: 'img', projectId: 'p'}));
   assert.equal(browser.tokenFor(presentationDescriptor), 'tok-live');
@@ -505,7 +576,6 @@ test('F3 (mid-present invalidation) + B6 (failed reread): a refresh whose presen
       if (denyNext) throw Object.assign(new Error('denied'), {name: 'AuthorityError'});
       return read(project('p', `P${reads}`), `tok-${reads}`);
     },
-    observe: () => idleObservation(new AbortController().signal),
   };
   const presentGate = deferred();
   const base = fakeCompositor();
@@ -535,7 +605,7 @@ test('F3 (mid-present invalidation) + B6 (failed reread): a refresh whose presen
 
 test('browse() rejects an adapter that still returns a bare descriptor, or a result without a token (loud shape check)', async () => {
   for (const bad of [project('p', 'P'), {descriptor: project('p', 'P')}, {descriptor: project('p', 'P'), versionToken: ''}]) {
-    const adapter = {projectWritableFields: ['name'], readProject: async () => bad, observe: () => idleObservation(new AbortController().signal)};
+    const adapter = {projectWritableFields: ['name'], readProject: async () => bad};
     const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor: fakeCompositor()});
     await assert.rejects(browser.browse(createProjectSubject({imageId: 'img', projectId: 'p'})), /must return \{descriptor, versionToken\}/);
   }
@@ -550,7 +620,7 @@ test('resolveField is PURE over the descriptor: it indexes the threaded writable
   const {resolveProjectField} = await import('../src/project-browser.js');
   const {semanticUiForPresentation} = await import('../src/semantic-ui.js');
   const canonical = project('p', 'Old');
-  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok'), observe: () => idleObservation(new AbortController().signal)};
+  const adapter = {projectWritableFields: ['name'], readProject: async () => read(canonical, 'tok')};
   const compositor = fakeCompositor();
   const browser = createProjectBrowser({adapter, presentationRegistry: registryWithProjectProvider(), compositor});
   const {presentationDescriptor} = await browser.open(createProjectSubject({imageId: 'img', projectId: 'p'}));

@@ -271,29 +271,25 @@ test('real durable Project browse -> canonical members -> separately-authorized 
     assert.equal(inspector.presentationDescriptor.parameters.fields['probe-title'].value,
       'Retargeted cross target', 'activation resolves against the refreshed current descriptor');
 
-    // Anchor the authorized metadata-only feed before the write so the proof is
-    // deterministic. Adding a member changes the readable Project root; follow
-    // must respond by calling readProject again, never by consuming hidden data.
-    const anchor = await adapter.observePull({
-      imageId: IMAGE_A,
-      afterCursor: '',
-      authority: projectAuthority,
-      blockId: IDS.observationBlockId,
-    });
+    // Activate live browsing from the current static subject. The real local
+    // adapter anchors under the installed Block and the concrete read context.
     const observed = deferred();
-    const readsBeforeFollow = projectReads;
-    follow = browser.follow({
+    follow = browser.open(browser.activeSubject(), {
       authority: projectAuthority,
-      observationBlockId: IDS.observationBlockId,
-      afterCursor: anchor.cursor,
-      intervalMs: 0,
-      onUpdate(descriptor) {
-        if (descriptor.parameters.project.members.some(({key}) => key === 'm-added')) {
-          observed.resolve(descriptor);
-        }
+      live: {
+        signal: new AbortController().signal,
+        openObservation: request => adapter.openObservation({...request, authority: projectAuthority,
+          blockId: IDS.observationBlockId, intervalMs: 0}),
+        onUpdate(descriptor) {
+          if (descriptor.parameters.project.members.some(({key}) => key === 'm-added')) {
+            observed.resolve(descriptor);
+          }
+        },
+        onError: observed.reject,
       },
-      onError: observed.reject,
     });
+    await follow.ready;
+    const readsBeforeFollow = projectReads;
     await imagesApi.addProjectMember({
       images: runtime.images, imageId: IMAGE_A, projectId: PROJECT_ID,
       key: 'm-added', role: 'test', target: ref(IMAGE_A, local.objectId),
@@ -303,8 +299,8 @@ test('real durable Project browse -> canonical members -> separately-authorized 
     assert.deepEqual(observedDescriptor.parameters.project.members.map(({key}) => key),
       ['a-local', 'm-added', 'z-cross']);
   } finally {
-    follow?.stop();
-    if (follow) await follow.done.catch(() => {});
+    await browser.close();
+    if (follow) await follow.done;
     try {
       await compositor.destroy();
     } finally {
@@ -529,13 +525,21 @@ test('first Project rename vertical: ordinary edit-field -> view-keyed edit bind
     // holds after the CAS; during the hold the follow observes the write (and an
     // UNRELATED write in the same image forces an extra unfiltered reread); the
     // edit completion also requests a refresh. Final state: current name, current token.
-    const anchor = await adapter.observePull({imageId: IMAGE_A, afterCursor: '', authority: readAuthority(), blockId: IDS.observationBlockId});
     const followSawRaced = deferred();
-    follow = browser.follow({
-      authority: readAuthority(), observationBlockId: IDS.observationBlockId, afterCursor: anchor.cursor, intervalMs: 0,
-      onUpdate(descriptor) { if (descriptor.parameters.project.name === 'Raced') followSawRaced.resolve(descriptor); },
-      onError: followSawRaced.reject,
+    const followAuthority = readAuthority();
+    follow = browser.open(subject, {
+      authority: followAuthority,
+      live: {
+        signal: new AbortController().signal,
+        openObservation: request => adapter.openObservation({...request, authority: followAuthority,
+          blockId: IDS.observationBlockId, intervalMs: 0}),
+        onUpdate(descriptor) {
+          if (descriptor.parameters.project.name === 'Raced') followSawRaced.resolve(descriptor);
+        },
+        onError: followSawRaced.reject,
+      },
     });
+    await follow.ready;
     gate = deferred();
     const racing = edit(nameKey, 'Raced');
     await within(followSawRaced.promise, 3000, 'the follow observed the committed rename while the edit was still in flight');
@@ -554,8 +558,8 @@ test('first Project rename vertical: ordinary edit-field -> view-keyed edit bind
     const afterRace = await edit(nameKey, 'AfterRace');
     assert.equal(afterRace.error, null, 'the displayed token after the race is the current one');
   } finally {
-    follow?.stop();
-    if (follow) await follow.done.catch(() => {});
+    await browser.close();
+    if (follow) await follow.done;
     await compositor.destroy();
     await runtime.close();
   }

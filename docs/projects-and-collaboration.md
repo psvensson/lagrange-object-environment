@@ -63,6 +63,12 @@ Project subject {imageId, projectId}
 
 The Presentation retains the canonical descriptor by identity; it does not copy or normalize membership. The durable member key remains member identity when a target is changed, while the renderer sees only a transient integer action key. Observation events are metadata-only invalidations: the browser performs a fresh authorized Project read before presenting an update.
 
+A static `browser.open(subject, options)` returns the authorized presentation. To observe a Project, call the same operation with `live: {openObservation, signal, onUpdate?, onError?}`. Pass the current subject to activate observation after a static open. Bind the observation port to the authenticated adapter or to the actual local authority and installed observation Block. The browser anchors a lease before its first read, including when a static descriptor is already displayed.
+
+Live open immediately returns a frozen `{ready, stop, done}`. Await `ready` for the first admitted presentation. Every visible invalidation queues another authorized Project read on the same lane as explicit Refresh and edit reconciliation. `onUpdate` receives the newly displayed descriptor and its triggering change. Changes to unreadable member records can be invisible to this feed. Explicit Refresh reads the current canonical members.
+
+Stopping a generation immediately invalidates its edit token. A fresh explicit Refresh can recover a displayed Project. `done` joins lease retirement and any admitted renderer operation. A terminal lease, read, or presentation error reaches `onError` once and rejects `done`. During startup it also rejects `ready`. Call `browser.close()` at host teardown, including while `ready` is pending, to fence the generation and join logical view closure.
+
 The first authorized edit is also implemented: SemanticUi exposes the Project name as editable, an ordinary composition-registered `rename-project` Command invokes the Images-owned ADR 0080 rename seam with the browser's transient version token, and `ProjectBrowser` performs a fresh authorized reread rather than patching the displayed descriptor. Conflict and denial remain lower-layer outcomes. Project creation and member/namespace editing await further public Images contracts.
 
 ## Files and Git are projections
