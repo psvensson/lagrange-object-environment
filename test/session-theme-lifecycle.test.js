@@ -42,7 +42,7 @@ async function bounded(promise) {
   }
 }
 
-function fixture({directDestroy = false, wrapResolver = resolver => resolver} = {}) {
+function fixture({directDestroy = false, native = false, wrapResolver = resolver => resolver} = {}) {
   const records = new Map(STOCK.map(token => [`token/${token.path}`, {
     slots: {format: text('environment-design-token/v1'), path: text(token.path), type: text(token.type),
       value: typeof token.value === 'number' ? {kind: 'integer', value: String(token.value)} : text(token.value)},
@@ -65,12 +65,16 @@ function fixture({directDestroy = false, wrapResolver = resolver => resolver} = 
   const authority = {opaque: 'caller grant'};
   const session = new Session({principal: 'descriptive principal', state: {typed: 'preserve me'}});
   const fake = createFakeRendererAdapter();
-  const rendererAdapter = Object.freeze({...fake,
-    setResolvedTokens(tokens) {
-      order.push(tokens === null ? 'withdraw' : 'style');
-      styles.push(tokens);
-      return hooks.style?.(tokens);
-    },
+  function setResolvedTokens(tokens) {
+    order.push(tokens === null ? 'withdraw' : 'style');
+    styles.push(tokens);
+    return hooks.style?.(tokens);
+  }
+  const nativeStyle = native ? Object.freeze({
+    async setResolvedTokens(tokens) { await setResolvedTokens(tokens); },
+    async retire() { order.push('retire-style'); await hooks.retireStyle?.(); },
+  }) : undefined;
+  const rendererAdapter = Object.freeze({...fake, ...(native ? {} : {setResolvedTokens}),
     ...(directDestroy ? {} : {async destroyAll() {
       destroyCount++;
       order.push('destroy');
@@ -106,10 +110,10 @@ function fixture({directDestroy = false, wrapResolver = resolver => resolver} = 
       return hooks.retire?.();
     })});
   }
-  const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, themeResolver: wrapResolver(resolver),
+  const lifecycle = createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, themeResolver: wrapResolver(resolver),
     onThemeError(error) { reports.push(error); return hooks.report?.(error); }});
   return {records, hooks, styles, reports, reads, anchors, observations, order,
-    authority, session, fake, rendererAdapter, resolver, lifecycle,
+    authority, session, fake, rendererAdapter, nativeStyle, resolver, lifecycle,
     destroyCount: () => destroyCount,
     options: {selection: {kind: 'catalog-default', imageId: IMAGE}, authority,
       blockId: 'read-binding', openObservation},
@@ -566,4 +570,306 @@ test('B1 a bootstrap error from another follow sharing the same signal stays int
   assert.equal(f.reports[0], otherFailure);
   await assert.rejects(f.lifecycle.done, error => error === otherFailure);
   await assert.rejects(f.lifecycle.close(), error => error === otherFailure);
+});
+
+test('native Refresh joins the healthy attempt, re-anchors and rechecks revoked reads without an event', async () => {
+  const f = fixture({native: true});
+  const view = await f.lifecycle.compositor.openView(VIEW);
+  const handle = f.lifecycle.compositor.surfaceHandleForView(view);
+  const gate = deferred();
+  f.hooks.style = () => gate.promise;
+  const first = f.lifecycle.start(f.options);
+  assert.ok(Object.isFrozen(first));
+  assert.deepEqual(Object.keys(first).sort(), ['done', 'ready', 'stop']);
+  let ready = false;
+  first.ready.then(() => { ready = true; });
+  await until(() => f.styles.length === 1, 'held initial GTK acknowledgment');
+  assert.equal(ready, false);
+  assert.throws(() => f.lifecycle.start(f.options), /must retire/);
+  gate.resolve();
+  await first.ready;
+  const retire = deferred();
+  f.hooks.retire = () => retire.promise;
+  assert.equal(first.stop(), first.done);
+  assert.equal(first.stop(), first.done);
+  await until(() => f.order.includes('retire'), 'healthy lease retirement');
+  assert.throws(() => f.lifecycle.start(f.options), /must retire/);
+  retire.resolve();
+  await first.done;
+
+  const denial = new Error('token read revoked');
+  const withdrawal = deferred();
+  f.hooks.read = () => { throw denial; };
+  f.hooks.style = tokens => { if (tokens === null) return withdrawal.promise; };
+  const failed = f.lifecycle.start(f.options);
+  await until(() => f.styles.length === 2, 'real null request on fresh read');
+  assert.equal(f.anchors.length, 2);
+  assert.deepEqual(f.styles, [STOCK, null]);
+  assert.deepEqual(f.reports, []);
+  assert.throws(() => f.lifecycle.start(f.options), /must retire/);
+  withdrawal.resolve();
+  await assert.rejects(failed.ready, error => error === denial);
+  await assert.rejects(failed.done, error => error === denial);
+  assert.deepEqual(f.reports, [denial]);
+
+  delete f.hooks.read;
+  const restored = f.lifecycle.start(f.options);
+  await restored.ready;
+  assert.equal(f.anchors.length, 3);
+  assert.deepEqual(f.styles, [STOCK, null, STOCK]);
+  assert.equal(f.lifecycle.compositor.surfaceHandleForView(view), handle);
+  assert.equal(f.order.includes('retire-style'), false);
+  await f.lifecycle.compositor.destroy();
+  await restored.done;
+  assert.equal(f.order.filter(op => op === 'retire-style').length, 1);
+  assert.equal(f.destroyCount(), 1);
+});
+
+for (const initial of [true, false]) {
+  for (const applyFails of [false, true]) {
+    test(`native lease loss during held ${initial ? 'initial' : 'refresh'} apply joins GTK, applyFails=${applyFails}`, async () => {
+      const f = fixture({native: true});
+      const feed = controlledObservation();
+      const gtk = deferred();
+      const withdraw = deferred();
+      const data = new Error('lease lost');
+      const style = new Error('claimed GTK call failed');
+      f.hooks.style = tokens => {
+        if (tokens === null) return withdraw.promise;
+        if (initial || f.styles.length === 2) return gtk.promise;
+      };
+      const attempt = f.lifecycle.start({...f.options, openObservation: () => feed.lease});
+      if (!initial) {
+        await attempt.ready;
+        feed.emit({kind: 'object.put', objectId: 'root'});
+      }
+      await until(() => f.styles.length === (initial ? 1 : 2), 'held GTK call');
+      feed.fail(data);
+      await until(feed.stopped, 'independent lease termination');
+      assert.deepEqual(f.reports, []);
+      assert.ok(!f.styles.includes(null));
+      assert.throws(() => f.lifecycle.start(f.options), /must retire/);
+      if (applyFails) {
+        gtk.reject(style);
+        let reason;
+        await assert.rejects(attempt.done, error => {
+          assert.deepEqual(error.errors, [data, style]);
+          assert.equal(error.cause, data);
+          reason = error;
+          return true;
+        });
+        if (initial) await assert.rejects(attempt.ready, error => error === reason);
+        assert.deepEqual(f.reports, []);
+        assert.ok(!f.styles.includes(null));
+        assert.throws(() => f.lifecycle.start(f.options), error => error === reason);
+        await assert.rejects(f.lifecycle.close(), error => error === reason);
+      } else {
+        gtk.resolve();
+        await until(() => f.styles.includes(null), 'withdrawal after actual GTK acknowledgment');
+        assert.deepEqual(f.reports, []);
+        withdraw.resolve();
+        await assert.rejects(attempt.done, error => error === data);
+        if (initial) await assert.rejects(attempt.ready, error => error === data);
+        assert.deepEqual(f.reports, [data]);
+        await f.lifecycle.close();
+      }
+      assert.equal(f.destroyCount(), 1);
+    });
+  }
+}
+
+for (const claimed of [true, false]) {
+  test(`native close fences renderer and port, joins ${claimed ? 'claimed failure' : 'queued cancellation'}`, async () => {
+    const f = fixture({native: true});
+    const gtk = deferred();
+    const retire = deferred();
+    const teardown = deferred();
+    const code = claimed ? 'apply-failed' : 'closed';
+    const failure = Object.assign(new Error(code), {name: 'NativeStylePortError', code});
+    f.hooks.style = () => gtk.promise;
+    f.hooks.retireStyle = () => retire.promise;
+    f.hooks.destroy = () => teardown.promise;
+    const attempt = f.lifecycle.start(f.options);
+    await until(() => f.styles.length === 1, 'queued or claimed GTK call');
+    const closing = f.lifecycle.close();
+    assert.equal(f.lifecycle.compositor.destroy(), closing);
+    assert.equal(f.order.filter(op => op === 'retire-style').length, 1);
+    assert.ok(f.order.includes('stop'));
+    await assert.rejects(f.lifecycle.compositor.openView(VIEW), RendererResourceLostError);
+    assert.throws(() => f.lifecycle.start(f.options), /closing/);
+    const common = {themeResolver: f.resolver, onThemeError() {}};
+    for (const identities of [
+      {session: f.session, rendererAdapter: createFakeRendererAdapter(), nativeStyle: {...f.nativeStyle}},
+      {session: new Session({principal: 'new'}), rendererAdapter: f.rendererAdapter, nativeStyle: {...f.nativeStyle}},
+      {session: new Session({principal: 'new'}), rendererAdapter: createFakeRendererAdapter(), nativeStyle: f.nativeStyle},
+    ]) assert.throws(() => createSessionThemeLifecycle({...common, ...identities}), /already belongs/);
+    retire.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.destroyCount(), 0, 'claimed/queued setter receipt is independently joined');
+    gtk.reject(failure);
+    if (claimed) {
+      await assert.rejects(attempt.ready, error => error === failure);
+      await assert.rejects(attempt.done, error => error === failure);
+    } else {
+      await assert.rejects(attempt.ready, SessionThemeCancelledError);
+      await attempt.done;
+    }
+    await until(() => f.destroyCount() === 1, 'actual renderer teardown');
+    assert.deepEqual(f.reports, []);
+    assert.deepEqual(f.styles, [STOCK]);
+    teardown.resolve();
+    if (claimed) await assert.rejects(closing, error => error === failure);
+    else await closing;
+  });
+}
+
+test('native failed withdrawal, follow retirement, port retirement and renderer destruction retain ordered origins', async () => {
+  const f = fixture({native: true});
+  const data = new Error('read');
+  const withdrawal = new Error('null GTK request');
+  const cleanup = new Error('independent lease retirement');
+  const port = new Error('native style retirement');
+  const renderer = new Error('destroy');
+  f.hooks.read = () => { throw data; };
+  f.hooks.style = () => { throw withdrawal; };
+  f.hooks.retire = () => { throw cleanup; };
+  f.hooks.retireStyle = () => { throw port; };
+  f.hooks.destroy = () => { throw renderer; };
+  const attempt = f.lifecycle.start(f.options);
+  let reason;
+  await assert.rejects(attempt.ready, error => {
+    reason = error;
+    assert.equal(error.cause, data);
+    assert.deepEqual(error.errors, [data, withdrawal, cleanup]);
+    return true;
+  });
+  await assert.rejects(attempt.done, error => error === reason);
+  assert.throws(() => f.lifecycle.start(f.options), error => error === reason);
+  assert.deepEqual(f.reports, []);
+  await assert.rejects(f.lifecycle.close(), error => {
+    const last = error.errors.at(-1);
+    assert.ok(last instanceof RendererResourceLostError);
+    assert.equal(last.cause, renderer);
+    assert.deepEqual(error.errors, [data, withdrawal, cleanup, port, last]);
+    assert.equal(error.cause, data);
+    return true;
+  });
+  assert.equal(f.destroyCount(), 1);
+});
+
+test('native error reporter may close reentrantly after withdrawal and throw independently', async () => {
+  const f = fixture({native: true});
+  const data = new Error('denied');
+  const reporter = new Error('failed to present status');
+  f.hooks.read = () => { throw data; };
+  let close;
+  f.hooks.report = () => { close = f.lifecycle.close(); throw reporter; };
+  const attempt = f.lifecycle.start(f.options);
+  let reason;
+  await assert.rejects(bounded(attempt.ready), error => {
+    reason = error;
+    assert.equal(error.cause, data);
+    assert.deepEqual(error.errors, [data, reporter]);
+    return true;
+  });
+  await assert.rejects(attempt.done, error => error === reason);
+  await assert.rejects(bounded(close), error => error === reason);
+  assert.deepEqual(f.reports, [data]);
+  assert.equal(f.destroyCount(), 1);
+});
+
+test('native close during withdrawal joins its actual failed acknowledgment before destruction', async () => {
+  const f = fixture({native: true});
+  const data = new Error('denied while opening');
+  const gtk = new Error('claimed withdrawal failed');
+  const withdrawal = deferred();
+  f.hooks.read = () => { throw data; };
+  f.hooks.style = () => withdrawal.promise;
+  const attempt = f.lifecycle.start(f.options);
+  await until(() => f.styles.includes(null), 'held startup withdrawal');
+  const closing = f.lifecycle.close();
+  assert.ok(f.order.includes('retire-style'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.destroyCount(), 0);
+  withdrawal.reject(gtk);
+  let reason;
+  await assert.rejects(attempt.ready, error => {
+    reason = error;
+    assert.equal(error.cause, data);
+    assert.deepEqual(error.errors, [data, gtk]);
+    return true;
+  });
+  await assert.rejects(attempt.done, error => error === reason);
+  await assert.rejects(closing, error => error === reason);
+  assert.deepEqual(f.reports, []);
+  assert.equal(f.destroyCount(), 1);
+});
+
+test('native clean stop during held initial read permits replacement and fences late results', async () => {
+  const f = fixture({native: true});
+  const read = deferred();
+  f.hooks.read = () => read.promise;
+  const old = f.lifecycle.start(f.options);
+  await until(() => f.reads.length === 1, 'held old read');
+  await bounded(old.stop());
+  await assert.rejects(old.ready, SessionThemeCancelledError);
+  delete f.hooks.read;
+  const replacement = f.lifecycle.start(f.options);
+  await replacement.ready;
+  read.reject(new Error('late old data failure'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.styles, [STOCK]);
+  assert.deepEqual(f.reports, []);
+  assert.equal(old.stop(), old.done);
+  assert.throws(() => f.lifecycle.start(f.options), /must retire/);
+  await f.lifecycle.close();
+  await replacement.done;
+});
+
+test('native style controls must supply real operation receipts even before first follow', async () => {
+  const f = fixture({native: true});
+  const fake = createFakeRendererAdapter();
+  const nativeStyle = {setResolvedTokens() {}, retire() {}};
+  const lifecycle = createSessionThemeLifecycle({session: new Session({principal: 'port-contract'}),
+    rendererAdapter: fake, nativeStyle, themeResolver: f.resolver, onThemeError() { assert.fail(); }});
+  const attempt = lifecycle.start(f.options);
+  let reason;
+  await assert.rejects(attempt.ready, error => {
+    reason = error;
+    return /acknowledgment/.test(error.message);
+  });
+  await assert.rejects(attempt.done, error => error === reason);
+  assert.throws(() => lifecycle.start(f.options), error => error === reason);
+  await assert.rejects(lifecycle.close(), error =>
+    error.errors[0] === reason && /acknowledgment/.test(error.errors[1].message));
+  assert.equal(fake.calls().filter(call => call.method === 'destroyAll').length, 1);
+
+  const port = new Error('lost host');
+  f.hooks.retireStyle = () => { throw port; };
+  await assert.rejects(f.lifecycle.close(), error => error === port);
+  assert.equal(f.destroyCount(), 1);
+  assert.throws(() => f.lifecycle.start(f.options), /closing/);
+});
+
+test('retired native follow callbacks cannot withdraw a restored attempt or report an old error', async () => {
+  const callbacks = [];
+  const f = fixture({native: true, wrapResolver: resolver => ({...resolver, followCatalogDefault(options) {
+    callbacks.push(options);
+    return resolver.followCatalogDefault(options);
+  }})});
+  const first = f.lifecycle.start(f.options);
+  await first.ready;
+  await first.stop();
+  const next = f.lifecycle.start(f.options);
+  await next.ready;
+  callbacks[0].onError(new Error('stale callback'));
+  await callbacks[0].onUpdate({tokens: []});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.styles, [STOCK, STOCK]);
+  assert.deepEqual(f.reports, []);
+  await f.lifecycle.close();
+  await next.done;
+  assert.throws(() => createSessionThemeLifecycle({session: new Session({principal: 'new'}),
+    rendererAdapter: createFakeRendererAdapter(), nativeStyle: f.nativeStyle, themeResolver: f.resolver,
+    onThemeError() {}}), /already belongs/);
 });

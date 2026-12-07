@@ -304,10 +304,9 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
         stop(&rt, actor, &mut owner);
     }
 
-    // Actual public Images binding and resolver follow, with scalar bridge only.
+    // The canonical native lifecycle follows actual public Images through the GTK bridge.
     let loader = environment_loader()
-        .with_module("theme-resolver", include_str!("../../../src/theme-resolver.js"))
-        .with_module("theme-layout", include_str!("../../../src/theme-layout.js"))
+        .with_module("session-theme-lifecycle", include_str!("../../../src/session-theme-lifecycle.js"))
         .with_module("test/theme-bridge", include_str!("support/native-theme-bridge.js"));
     let (loader, audit) = PublicEntryCompositionLoader::new(loader).unwrap();
     let actor = JsEnvActor::spawn(loader).unwrap();
@@ -324,7 +323,7 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         owner.pump();
-        if query(&rt, &actor, "themeProof.state().updates") == 2 { break; }
+        if owner.adapter().gtk_foreground_rgb(&handle).unwrap() == Some((17, 34, 51)) { break; }
         assert!(Instant::now() < deadline, "real authorized invalidation must update GTK");
     }
     assert_eq!(owner.adapter().gtk_foreground_rgb(&handle).unwrap(), Some((17, 34, 51)));
@@ -334,7 +333,7 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
     let state = loop {
         owner.pump();
         let state = query(&rt, &actor, "themeProof.state()");
-        if state["stopped"] == true { break state; }
+        if state["errors"].as_array().unwrap().len() == 1 { break state; }
         assert!(Instant::now() < deadline, "readable Theme invalidation must reach denied dependency");
     };
     assert_eq!(state["errors"], json!(["AuthorityError"]));
@@ -343,7 +342,13 @@ fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
     assert_eq!(owner.adapter().gtk_foreground_rgb(&handle).unwrap(), plain,
         "denied dependency withdraws the provider instead of replacing it with another palette");
     pane.assert_preserved();
-    run(&rt, &actor, &mut owner, "themeProof.close().then(()=>null)");
+    assert_eq!(run(&rt, &actor, &mut owner, "themeProof.restore()"), handle.as_str());
+    assert_eq!(owner.adapter().gtk_foreground_rgb(&handle).unwrap(), Some((17, 34, 51)));
+    pane.assert_preserved();
+    start(&rt, &actor, "globalThis.closedSession = themeProof.closeDuringOpen();");
+    assert_eq!(query(&rt, &actor, "nativeStyle.setResolvedTokens(stock).then(()=>'wrong', e=>e.code)"), "closed",
+        "canonical close fenced the real port before the admitted renderer operation could drain");
+    run(&rt, &actor, &mut owner, "closedSession.then(()=>null)");
     assert!(pane.parent.first_child().is_none());
     let audit = audit.lock().unwrap();
     assert!(!audit.is_empty());
