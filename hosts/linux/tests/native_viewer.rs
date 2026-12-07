@@ -69,6 +69,8 @@ struct Data {
     objects: BTreeMap<String, Value>,
     empty: bool,
     reads: Vec<String>,
+    changes: Vec<String>,
+    principal: String,
     hold: Option<Hold>,
 }
 struct Fixture {
@@ -93,6 +95,8 @@ impl Fixture {
             objects: BTreeMap::new(),
             empty: false,
             reads: vec![],
+            changes: vec![],
+            principal: "live-reader".into(),
             hold: None,
         }));
         let state = data.clone();
@@ -121,11 +125,9 @@ impl Fixture {
                 let object = body["objectId"].as_str().unwrap_or("");
                 let hold = {
                     let mut state = state.lock().unwrap();
-                    state.reads.push(if operation == "project" {
-                        "project".into()
-                    } else {
-                        body["objectId"].as_str().unwrap().into()
-                    });
+                    state.reads.push(if operation == "object" { object.into() }
+                        else if operation == "observe" && body["afterCursor"] == "" { "anchor".into() }
+                        else { operation.clone() });
                     if state
                         .hold
                         .as_ref()
@@ -144,7 +146,15 @@ impl Fixture {
                 let denied = state.deny || object == "denied" ||
                     (state.deny_project && operation == "project") || state.deny_object.as_deref() == Some(object);
                 let missing = operation == "object" && state.missing_object.as_deref() == Some(object);
-                let result = if operation == "project" {
+                let result = if operation == "session" {
+                    Value::Null
+                } else if operation == "observe" {
+                    let after = body["afterCursor"].as_str().unwrap();
+                    let from = if after.is_empty() { state.changes.len() } else { after.parse::<usize>().unwrap() };
+                    let events: Vec<_> = state.changes.iter().enumerate().skip(from).map(|(i, id)|
+                        json!({"kind":"object.put", "objectId":id, "cursor":(i+1).to_string()})).collect();
+                    json!({"events":events,"cursor":state.changes.len().to_string()})
+                } else if operation == "project" {
                     json!({"descriptor":{"projectId":"p","name":state.name,"members":if state.empty {vec![]} else {vec![json!({"key":"root","role":"application-root","target":{"kind":"ref","imageId":"i","objectId":"root"}}),json!({"key":"denied","role":"object","target":{"kind":"ref","imageId":"i","objectId":"denied"}})]}},"versionToken":"opaque-project"})
                 } else if let Some(record) = state.theme.get(object) {
                     record.clone()
@@ -153,14 +163,18 @@ impl Fixture {
                 } else {
                     json!({"slots":if object=="root" {json!({"title":{"kind":"text","value":"Root record"},"child":{"kind":"ref","imageId":"i","objectId":state.child}})} else {json!({"title":{"kind":"text","value":format!("Record {object}")}})},"indexed":[],"versionToken":"opaque-object"})
                 };
-                let body = if denied {
-                    json!({"protocol":"environment-image-read/v1","ok":false,"error":"DENIED"})
+                let protocol = &body["protocol"];
+                let mut reply = if denied {
+                    json!({"protocol":protocol,"ok":false,"error":"DENIED"})
                 } else if missing {
-                    json!({"protocol":"environment-image-read/v1","ok":false,"error":"NOT_FOUND"})
+                    json!({"protocol":protocol,"ok":false,"error":"NOT_FOUND"})
                 } else {
-                    json!({"protocol":"environment-image-read/v1","ok":true,"result":result})
+                    json!({"protocol":protocol,"ok":true,"result":result})
+                };
+                if protocol == "environment-image-read/v2" && !denied && !missing {
+                    reply["principal"] = json!(state.principal);
                 }
-                .to_string();
+                let body = reply.to_string();
                 let status = if denied { 403 } else if missing { 404 } else { 200 };
                 let _=write!(stream,"HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
             }
@@ -233,6 +247,7 @@ fn read(stream: &mut TcpStream) -> Option<Value> {
 }
 fn locator() -> Locator {
     Locator {
+        live: false,
         image_id: "i".into(),
         project_id: "p".into(),
         member_key: None,
@@ -332,6 +347,62 @@ fn navigation_location(app: &Viewer, object: &str, back: bool, forward: bool) {
 fn settle_navigation(app: &mut Viewer) {
     drive(app, |v| v.ready() && v.pending_commands() == 0);
 }
+fn authenticated_live_viewer(rt: &tokio::runtime::Runtime) {
+    let fixture = Fixture::new();
+    let mut loc = locator();
+    loc.live = true;
+    loc.member_key = Some("root".into());
+    let mut app = viewer(rt, &fixture, loc);
+    app.window().present();
+    drive(&mut app, |v| v.ready() && !v.busy());
+    let handles = app.surface_handles().unwrap();
+    let reads = fixture.reads();
+    assert_eq!(reads.first().map(String::as_str), Some("session"));
+    assert_eq!(reads.iter().filter(|s| *s == "anchor").count(), 1);
+    assert!(text(&app.inspector_pane()).contains("Root record"));
+    let initial_location = app.location_text();
+    {
+        let mut state = fixture.data.lock().unwrap();
+        state.name = "Live project update".into();
+        state.objects.insert("root".into(), json!({"slots":{"title":{"kind":"text","value":"Live selected update"}},
+            "indexed":[],"versionToken":"changed"}));
+        state.changes.push("root".into());
+    }
+    drive(&mut app, |v| text(&v.project_pane()).contains("Live project update")
+        && text(&v.inspector_pane()).contains("Live selected update"));
+    assert_eq!(app.location_text(), initial_location);
+    assert!(!app.back_button().is_sensitive());
+    assert_eq!(app.surface_handles().unwrap(), handles);
+    fixture.primary("#445566");
+    fixture.data.lock().unwrap().changes.push(token_id("text.primary"));
+    drive(&mut app, |v| rgb(&tool(&v.inspector_pane())) == (0x44, 0x55, 0x66));
+    // Revoke without an event: an explicit Refresh must actually reread.
+    fixture.data.lock().unwrap().deny_object = Some(CATALOG.into());
+    app.enqueue_refresh();
+    drive(&mut app, |v| !v.busy() && v.status_text().contains("Theme cannot"));
+    assert!(!app.inspector_pane().is_sensitive());
+    fixture.data.lock().unwrap().deny_object = None;
+    app.enqueue_refresh();
+    drive(&mut app, |v| v.ready() && !v.busy());
+    assert_eq!(app.surface_handles().unwrap(), handles);
+    {
+        let mut state = fixture.data.lock().unwrap();
+        state.deny_project = true;
+        state.changes.push("root".into());
+    }
+    drive(&mut app, |v| !v.ready() && v.status_text().contains("Read failed"));
+    fixture.data.lock().unwrap().deny_project = false;
+    app.enqueue_refresh();
+    drive(&mut app, |v| v.ready() && !v.busy());
+    assert_eq!(app.surface_handles().unwrap(), handles);
+    assert_eq!(app.location_text(), initial_location);
+    fixture.data.lock().unwrap().principal = "other-reader".into();
+    drive(&mut app, |v| v.stopped().is_some());
+    assert_eq!(app.stopped(), Some(false));
+    assert!(app.join_stopped().is_err());
+    app.window().destroy();
+}
+
 fn navigation_controls(rt: &tokio::runtime::Runtime) {
     let fixture = Fixture::new();
     let mut app = viewer(rt, &fixture, locator());
@@ -821,6 +892,7 @@ fn real_gtk_viewer_and_existing_binary() {
     assert!(offline.status_text().contains("Theme cannot be read"));
     close(&mut offline);
     navigation_controls(&rt);
+    authenticated_live_viewer(&rt);
     binary(&fixture);
 }
 fn binary(fixture: &Fixture) {

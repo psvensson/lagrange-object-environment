@@ -4,7 +4,7 @@ use crate::image_read_transport::{install_read_transport, ImageReadTransport};
 use crate::js_env::{
     actor::{JsEnvActor, ShutdownOutcome},
     native_style_port::{install_native_style_control, NativeStyleControl},
-    renderer_port::{install_renderer_adapter, RendererPortHost},
+    renderer_port::{install_renderer_with_realizations, RendererPortHost},
 };
 use crate::linux_adapter::{RealizedIntent, RendererAdapterOps};
 use gtk4::prelude::*;
@@ -16,6 +16,7 @@ const QUEUE_LIMIT: usize = 32;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Locator {
+    pub live: bool,
     pub image_id: String,
     pub project_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -27,12 +28,12 @@ struct Handles {
     project: String,
     inspector: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 enum RefKind {
     #[serde(rename = "ref")]
     Ref,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ObjectLocation {
     #[serde(rename = "kind")]
@@ -52,7 +53,7 @@ fn nonempty_object_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Stri
     }
     Ok(value)
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NavigationState {
     // An explicit null is legal; an omitted state field is a malformed result.
@@ -61,12 +62,19 @@ struct NavigationState {
     can_back: bool,
     can_forward: bool,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum OperationResult {
     Ready { handles: Handles, navigation: NavigationState },
     ThemeFailed,
     ReadFailed,
+    Terminal,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Projection {
+    revision: u64,
+    result: OperationResult,
 }
 enum Command {
     Refresh,
@@ -94,7 +102,7 @@ impl InputQueue {
     }
 }
 enum Event {
-    Completed(Result<OperationResult, ()>),
+    Completed(Result<Projection, ()>),
     Stopped(bool),
 }
 
@@ -112,6 +120,8 @@ pub struct Viewer {
     commands: async_mpsc::Sender<Command>,
     close: watch::Sender<bool>,
     events: mpsc::Receiver<Event>,
+    live_status: watch::Receiver<Option<Projection>>,
+    revision: u64,
     worker: Option<thread::JoinHandle<()>>,
     queue: Rc<RefCell<InputQueue>>,
     handles: Option<Handles>,
@@ -216,6 +226,8 @@ impl Viewer {
         let (commands, mut requests) = async_mpsc::channel(1);
         let (close, mut closing) = watch::channel(false);
         let (notify, events) = mpsc::channel();
+        let (publish, live_status) = watch::channel(None);
+        let live = locator.live;
         let network = transport.clone();
         let styles = renderer_tx.style_control();
         let config = serde_json::to_string(&locator).map_err(|_| "Invalid viewer locator")?;
@@ -229,8 +241,16 @@ impl Viewer {
                     }
                 };
                 let installed_styles = styles.clone();
+                let host_close = closing.clone();
                 let installed = actor.with_context(move |ctx| {
-                    install_renderer_adapter(ctx, renderer_tx, "__viewerRenderer")?;
+                    install_renderer_with_realizations(ctx, renderer_tx, "__viewerRenderer", live.then_some("__viewerEpoch"))?;
+                    ctx.globals().set("__viewerClosing", rquickjs::Function::new(ctx.clone(), move || *host_close.borrow())?)?;
+                    ctx.globals().set("__viewerStatus", rquickjs::Function::new(ctx.clone(), move |json: String| {
+                        let decoded = serde_json::from_str::<Projection>(&json).map_err(|_| rquickjs::Error::new_from_js_message(
+                            "viewer status", "projection", "Invalid guest status"))?;
+                        publish.send_replace(Some(decoded));
+                        Ok::<_, rquickjs::Error>(())
+                    })?)?;
                     install_native_style_control(ctx, installed_styles, "__viewerStyle")?;
                     install_read_transport(ctx, network)
                 }).await;
@@ -243,7 +263,7 @@ impl Viewer {
                 let open = format!(r#"(async () => {{
                   if (!globalThis.__nativeSession) {{
                     const {{createNativeViewer}} = await import('native/viewer-session');
-                    globalThis.__nativeSession = createNativeViewer({{...{config},rendererAdapter:__viewerRenderer,nativeStyle:__viewerStyle}});
+                    globalThis.__nativeSession = createNativeViewer({{...{config},rendererAdapter:__viewerRenderer,nativeStyle:__viewerStyle,epochFor:globalThis.__viewerEpoch,hostClosing:__viewerClosing,publishStatus:__viewerStatus}});
                   }}
                   return __nativeSession.refresh();
                 }})()"#);
@@ -256,7 +276,11 @@ impl Viewer {
                         let result = tokio::select! {
                             biased;
                             _ = closing.changed() => break,
-                            result = operation => result.ok().and_then(|text| serde_json::from_str(&text).ok()).ok_or(()),
+                            result = operation => result.ok().and_then(|text| if live {
+                                serde_json::from_str(&text).ok()
+                            } else {
+                                serde_json::from_str(&text).ok().map(|result| Projection {revision: 0, result})
+                            }).ok_or(()),
                         };
                         failed = result.is_err();
                         if notify.send(Event::Completed(result)).is_err() || failed { break; }
@@ -270,9 +294,10 @@ impl Viewer {
                         Command::Refresh => open.clone(),
                         Command::Back => "__nativeSession.goBack()".into(),
                         Command::Forward => "__nativeSession.goForward()".into(),
-                        Command::Activate(event) => format!("__nativeSession.activate({}, {})",
+                        Command::Activate(event) => format!("__nativeSession.activate({}, {}, {})",
                             serde_json::to_string(&event.surface_handle).expect("string serialization"),
-                            serde_json::to_string(&event.intent).expect("intent serialization")),
+                            serde_json::to_string(&event.intent).expect("intent serialization"),
+                            serde_json::to_string(&event.epoch.to_string()).expect("epoch serialization")),
                     });
                 }
                 // Queue teardown before shutdown. GTK keeps pumping operations;
@@ -297,6 +322,8 @@ impl Viewer {
             commands,
             close,
             events,
+            live_status,
+            revision: 0,
             worker: Some(worker),
             queue,
             handles: None,
@@ -369,6 +396,7 @@ impl Viewer {
             return;
         }
         self.closing = true;
+        let _ = self.close.send(true);
         self.renderer.retire_styles(); // independent of a held guest command
         self.ready = false;
         self.back.set_sensitive(false);
@@ -380,13 +408,73 @@ impl Viewer {
             input.commands.clear();
         }
         self.transport.close(); // independent of JavaScript progress
-        let _ = self.close.send(true);
         self.window.set_visible(false);
+    }
+    fn apply_projection(&mut self, projection: Projection) {
+        if self.closing || projection.revision < self.revision { return; }
+        self.revision = projection.revision;
+        match projection.result {
+            OperationResult::Ready { handles, navigation } => {
+                let mounted = self
+                    .renderer
+                    .adapter()
+                    .mount_gtk_surface(&handles.project, &self.project)
+                    .and_then(|_| {
+                        self.renderer
+                            .adapter()
+                            .mount_gtk_surface(&handles.inspector, &self.inspector)
+                    });
+                if mounted.is_err() {
+                    self.failed = true;
+                    self.request_close();
+                    return;
+                }
+                self.handles = Some(handles);
+                self.ready = true;
+                self.queue.borrow_mut().intents_enabled = true;
+                self.back.set_sensitive(navigation.can_back);
+                self.forward.set_sensitive(navigation.can_forward);
+                self.location.set_text(&navigation.current.map_or_else(
+                    || "No object selected.".into(),
+                    |current| format!("Image: {} · Object: {}",
+                        current.image_id.as_deref().unwrap_or("(unspecified)"), current.object_id),
+                ));
+                self.project.set_sensitive(true);
+                self.inspector.set_sensitive(true);
+                self.status.set_text("Connected · Read only");
+            }
+            failure @ (OperationResult::ThemeFailed | OperationResult::ReadFailed) => {
+                self.ready = false;
+                self.back.set_sensitive(false);
+                self.forward.set_sensitive(false);
+                self.location.set_text("");
+                {
+                    let mut input = self.queue.borrow_mut();
+                    input.commands.clear();
+                    input.intents_enabled = false;
+                }
+                self.project.set_sensitive(false);
+                self.inspector.set_sensitive(false);
+                self.status.set_text(match failure {
+                    OperationResult::ThemeFailed => "Theme cannot be read or is invalid. Use Refresh to retry.",
+                    _ => "Read failed or access denied. Use Refresh to reconnect.",
+                });
+            }
+            OperationResult::Terminal => {
+                self.failed = true;
+                self.status.set_text("Native viewer failed.");
+                self.request_close();
+            }
+        }
     }
     /// Called from one GLib callback. No recursive MainContext iteration and no
     /// blocking actor call occurs while the GTK owner holds this mutable borrow.
     pub fn tick(&mut self) {
         self.renderer.pump_ops(64);
+        let latest = if self.live_status.has_changed().unwrap_or(false) {
+            self.live_status.borrow_and_update().clone()
+        } else { None };
+        if let Some(projection) = latest { self.apply_projection(projection); }
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Completed(result) => {
@@ -395,52 +483,7 @@ impl Viewer {
                         continue;
                     }
                     match result {
-                        Ok(OperationResult::Ready { handles, navigation }) => {
-                            let mounted = self
-                                .renderer
-                                .adapter()
-                                .mount_gtk_surface(&handles.project, &self.project)
-                                .and_then(|_| {
-                                    self.renderer
-                                        .adapter()
-                                        .mount_gtk_surface(&handles.inspector, &self.inspector)
-                                });
-                            if mounted.is_err() {
-                                self.failed = true;
-                                self.request_close();
-                                continue;
-                            }
-                            self.handles = Some(handles);
-                            self.ready = true;
-                            self.queue.borrow_mut().intents_enabled = true;
-                            self.back.set_sensitive(navigation.can_back);
-                            self.forward.set_sensitive(navigation.can_forward);
-                            self.location.set_text(&navigation.current.map_or_else(
-                                || "No object selected.".into(),
-                                |current| format!("Image: {} · Object: {}",
-                                    current.image_id.as_deref().unwrap_or("(unspecified)"), current.object_id),
-                            ));
-                            self.project.set_sensitive(true);
-                            self.inspector.set_sensitive(true);
-                            self.status.set_text("Connected · Read only");
-                        }
-                        Ok(failure @ (OperationResult::ThemeFailed | OperationResult::ReadFailed)) => {
-                            self.ready = false;
-                            self.back.set_sensitive(false);
-                            self.forward.set_sensitive(false);
-                            self.location.set_text("");
-                            {
-                                let mut input = self.queue.borrow_mut();
-                                input.commands.clear();
-                                input.intents_enabled = false;
-                            }
-                            self.project.set_sensitive(false);
-                            self.inspector.set_sensitive(false);
-                            self.status.set_text(match failure {
-                                OperationResult::ThemeFailed => "Theme cannot be read or is invalid. Use Refresh to retry.",
-                                _ => "Read failed or access denied. Use Refresh to reconnect.",
-                            });
-                        }
+                        Ok(projection) => self.apply_projection(projection),
                         Err(()) => {
                             self.failed = true;
                             self.status.set_text("Native viewer failed.");

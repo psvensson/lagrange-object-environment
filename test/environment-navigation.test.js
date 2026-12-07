@@ -1196,3 +1196,24 @@ test('retired follow admissions release bounded lane state while foreground navi
   await Promise.all([foreground, left, right]);
   assert.deepEqual(h.reads.slice(-3).map(r => r.blockId), ['foreground', 'first queued navigation', 'last queued navigation']);
 });
+
+test('native gesture rechecks the acknowledged realization after admission to the navigation lane', bounded, async t => {
+  const h = harness(t);
+  const root = h.put(ref('root'), 'Root', 'root-token', [ref('old-target')]);
+  h.put(ref('old-target'));
+  await h.shell.openWorkspace(root);
+  await h.shell.selectObject(root);
+  const handle = h.compositor.surfaceHandleForView(h.shell.navigatorViewId);
+  const descriptor = h.compositor.liveView(h.shell.navigatorViewId).presentationDescriptor;
+  let dispatch;
+  h.shell.bindIntents({adapter:{onIntent(fn) { dispatch = fn; return () => {}; }}, navigator:true});
+  // The host checked the emitted epoch at dequeue. A new GTK realization
+  // starts detaching before the queued guest selection enters its read lane.
+  let acknowledged = true;
+  const gesture = dispatch({kind:'activate-item', key:0}, handle, current =>
+    current === descriptor && acknowledged);
+  acknowledged = false;
+  await gesture;
+  assert.equal(h.reads.some(read => read.objectId === 'old-target'), false);
+  assert.deepEqual(h.shell.navigationState(), {current:root, canBack:false, canForward:false});
+});

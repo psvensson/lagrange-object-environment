@@ -138,8 +138,8 @@ input and a synchronous reporter may request it reentrantly.
 The composed native proof uses the real portable Images binding, canonical
 resolver, native style port and GTK widgets in `hosts/linux/tests/native_style_port.rs`.
 It exercises live changes, denial, withdrawal, same-handle recovery and port
-retirement with an already admitted renderer operation. Production native viewer
-wiring and the authenticated source-backed acceptance are subsequent top.4 work.
+retirement with an already admitted renderer operation. The production viewer opts in with `view --live`. The source-backed
+cluster acceptance is tracked separately in top.4.
 
 ## Browser start and terminal follow result
 

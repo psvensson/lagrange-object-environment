@@ -3,6 +3,7 @@ import test from 'node:test';
 import {createHook} from 'node:async_hooks';
 import {controlledObservation} from './support/controlled-observation.js';
 
+import {createCompositor, createFakeRendererAdapter, RendererResourceLostError} from '../src/index.js';
 import {Perspective, Presentation} from '../src/model.js';
 import {createPresentationRegistry} from '../src/presentation-registry.js';
 import {
@@ -906,3 +907,52 @@ test('STRUCTURAL GUARD: the repository-root src/ names no Images Project storage
     for (const needle of forbidden) assert.ok(!text.includes(needle), `${file.slice(root.length)} must not contain ${needle}: Images owns Project storage; the Environment names only semantic fields`);
   }
 });
+
+for (const stage of ['createSurface', 'attachPresentation', 'presentOn', 'after-open']) {
+  for (const independentFailure of [false, true]) {
+    test(`native close during Project ${stage} joins its actual outcome (renderer failure ${independentFailure})`, async () => {
+      const entered = deferred(), release = deferred(), fake = createFakeRendererAdapter();
+      const error = new RendererResourceLostError('the compositor (Session composition) has been destroyed');
+      let arm = stage !== 'presentOn';
+      const held = async (method, args) => {
+        const value = await fake[method](...args);
+        if (arm) {
+          entered.resolve();
+          await release.promise;
+          if (independentFailure) throw error;
+        }
+        return value;
+      };
+      const method = stage === 'createSurface' ? 'createSurface' : 'attachPresentation';
+      const adapter = stage === 'after-open' ? fake : {...fake, [method]:(...args) => held(method, args)};
+      const owner = createCompositor({rendererAdapter:adapter});
+      const compositor = stage === 'after-open' ? {...owner, async openView(view) {
+        const id = await owner.openView(view);
+        entered.resolve();
+        await release.promise;
+        if (independentFailure) throw error;
+        return id;
+      }} : owner;
+      const {browser} = projectFixture(() => read(project('p', 'live')), compositor);
+      const feed = controlledObservation();
+      const handle = browser.open(subject, {live:liveOptions(feed)});
+      if (stage === 'presentOn') {
+        await handle.ready;
+        arm = true;
+        feed.emit({kind:'object.put', objectId:'changed'});
+      }
+      await entered.promise;
+      handle.stop();
+      const closing = owner.destroy();
+      let joined = false;
+      handle.done.then(() => { joined = true; }, () => { joined = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(joined, false);
+      release.resolve();
+      if (independentFailure) await assert.rejects(handle.done, reason => reason === error);
+      else await handle.done;
+      await closing;
+      assert.equal(fake.liveResourceCount(), 0);
+    });
+  }
+}

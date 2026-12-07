@@ -4,6 +4,8 @@ import {createCompositor, RENDERER_ADAPTER_METHODS} from './compositor.js';
 
 // Custody belongs to this interaction owner, not Session.state or a host's
 // convention. Weak identities neither retain clients nor map principals.
+const recoverableAttempts = new WeakSet();
+export const nativeThemeCanRecover = attempt => recoverableAttempts.has(attempt);
 const claimedSessions = new WeakSet();
 const claimedAdapters = new WeakSet();
 
@@ -56,7 +58,7 @@ function dispatchFollow(themeResolver, options, callbacks) {
  * ThemeResolver still owns every read and observation; Compositor still owns
  * every view. The private raw compositor cannot bypass this owner's close.
  */
-function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, themeResolver, onThemeError} = {}) {
+function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, themeResolver, onThemeError, hostClosing = () => false} = {}) {
   if (!(session instanceof Session)) throw new TypeError('SessionThemeLifecycle requires a Session');
   const native = nativeStyle !== undefined;
   if (!rendererAdapter || typeof rendererAdapter !== 'object') throw new TypeError('A renderer adapter is required');
@@ -97,7 +99,7 @@ function createSessionThemeLifecycle({session, rendererAdapter, nativeStyle, the
   }));
   const rawCompositor = createCompositor({rendererAdapter: rendererPort});
   lifecycle = native
-    ? acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError)
+    ? acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError, hostClosing)
     : synchronousLifecycle(rawCompositor, rendererAdapter, themeResolver, onThemeError);
   claimedSessions.add(session);
   claimedAdapters.add(rendererAdapter);
@@ -271,7 +273,8 @@ async function acknowledge(invoke) {
   await operation;
 }
 
-function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError) {
+function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThemeError, hostClosing) {
+  if (typeof hostClosing !== 'function') throw new TypeError('Native hostClosing must read the close fence');
   let active = null;
   let terminal = null;
   let closing = null;
@@ -312,11 +315,11 @@ function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThem
     function cancelledByPortRetirement(error) {
       // Only a rejection of THIS setter is inspected. NativeStylePort cancels
       // queued work with closed; a claimed GTK call keeps its actual result.
-      return closing && error?.name === 'NativeStylePortError' && error.code === 'closed';
+      return (closing || hostClosing()) && error?.name === 'NativeStylePortError' && error.code === 'closed';
     }
 
     function update(resolved) {
-      if (stopped || closing || dataFailure) return;
+      if (stopped || closing || hostClosing() || dataFailure) return;
       applying = acknowledge(() => nativeStyle.setResolvedTokens(resolved.tokens)).then(() => {
         applied = true;
       }, error => {
@@ -333,13 +336,13 @@ function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThem
       // Keep custody of the actual port receipt even after the resolver exits.
       handling = (async () => {
         if (applying) await applying;
-        if (closing || styleErrors.length) return;
+        if (closing || hostClosing() || styleErrors.length) return;
         try { await acknowledge(() => nativeStyle.setResolvedTokens(null)); }
         catch (withdrawError) {
           if (!cancelledByPortRetirement(withdrawError)) styleErrors.push(withdrawError);
           return;
         }
-        if (!closing) {
+        if (!closing && !hostClosing()) {
           try { callSynchronous(onThemeError, 'onThemeError', error); }
           catch (reportError) { styleErrors.push(reportError); }
         }
@@ -384,6 +387,7 @@ function acknowledgedLifecycle(rawCompositor, nativeStyle, themeResolver, onThem
       if (errors.length) {
         const reason = failureResult(errors, 'Native Session Theme attempt failed');
         if (styleErrors.length || cleanupErrors.length) terminal = {reason, errors};
+        else recoverableAttempts.add(attempt);
         ready.reject(reason);
         done.reject(reason);
       } else {
