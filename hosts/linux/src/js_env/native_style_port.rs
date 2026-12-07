@@ -270,6 +270,13 @@ fn result_json(result: StyleResult) -> String {
 /// Install a separate host control. Functions are captured by this object,
 /// never routed through mutable per-process global native-function names.
 pub fn install_native_style_control(ctx: &rquickjs::Ctx, control: NativeStyleControl, name: &str) -> rquickjs::Result<()> {
+    install_native_style_with_receipts(ctx, control, name, None)
+}
+
+/// The optional host query authenticates this control's own native setter
+/// refusals. It adds no operation to the guest style control.
+pub fn install_native_style_with_receipts(ctx: &rquickjs::Ctx, control: NativeStyleControl, name: &str,
+    refusal_query: Option<&str>) -> rquickjs::Result<()> {
     use rquickjs::{prelude::Async, Function, Object};
     let requests = control.clone();
     let set = Function::new(ctx.clone(), Async(move |withdraw: bool, json: String| {
@@ -284,6 +291,7 @@ pub fn install_native_style_control(ctx: &rquickjs::Ctx, control: NativeStyleCon
       const stringify = JSON.stringify;
       const parse = JSON.parse;
       const isArray = Array.isArray;
+      const refused = new WeakSet();
       function failure(code, message) {
         const error = new Error(message);
         error.name = 'NativeStylePortError';
@@ -291,31 +299,40 @@ pub fn install_native_style_control(ctx: &rquickjs::Ctx, control: NativeStyleCon
         return error;
       }
       function observed(promise) { promise.catch(() => {}); return promise; }
-      function decode(json) {
+      function decode(json, setter) {
         const result = parse(json);
-        if (!result.ok) throw failure(result.code, result.message);
+        if (!result.ok) {
+          const error = failure(result.code, result.message);
+          if (setter && result.code === 'closed') refused.add(error);
+          throw error;
+        }
       }
       function invalid() {
         return observed(Promise.reject(failure('invalid-input', 'Invalid native style input.')));
       }
       let retirement = null;
-      return Object.freeze({
+      const control = Object.freeze({
         setResolvedTokens(value) {
           const withdraw = value === null;
           if (!withdraw && !isArray(value)) return invalid();
           let json;
           try { json = stringify(value); } catch (_) { return invalid(); }
           if (typeof json !== 'string') return invalid();
-          return observed(setNative(withdraw, json).then(decode));
+          return observed(setNative(withdraw, json).then(json => decode(json, true)));
         },
         retire() {
-          if (retirement === null) retirement = observed(retireNative().then(decode));
+          if (retirement === null) retirement = observed(retireNative().then(json => decode(json, false)));
           return retirement;
         },
       });
+      return {control, refusedByRetirement: error => refused.has(error)};
     }"#)?;
-    let object: Object = factory.call((set, retire))?;
-    ctx.globals().set(name, object)
+    let binding: Object = factory.call((set, retire))?;
+    ctx.globals().set(name, binding.get::<_, Object>("control")?)?;
+    if let Some(query) = refusal_query {
+        ctx.globals().set(query, binding.get::<_, Function>("refusedByRetirement")?)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

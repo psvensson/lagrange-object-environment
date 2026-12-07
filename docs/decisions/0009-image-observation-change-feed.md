@@ -206,7 +206,7 @@ A true push/subscribe feed would be an image-level addition. Per ADR 0002 that i
 
 Slice A proves the binding, authenticated transport and bounded lease mechanics.
 B1 adopts the lease in ThemeResolver and browser Session Theme composition.
-B2 anchors the Project generation before its first authorized browse and rereads on every visible change. B3 adopts the lease in EnvironmentShell for selected-object changes. The production native Session remains top.4 C. A transport/feed result does not establish live GTK
+B2 anchors the Project generation before its first authorized browse and rereads on every visible change. B3 adopts the lease in EnvironmentShell for selected-object changes. C2 composes both with the Session Theme attempt in the explicit v2 native viewer. A transport/feed result does not establish live GTK
 updates or real source-cluster observation.
 
 ## Alternatives considered

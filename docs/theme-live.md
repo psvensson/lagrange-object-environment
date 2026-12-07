@@ -42,9 +42,10 @@ startup cancellation, reentrant close, error ordering and synchronous callback
 requirements. The separate
 [NativeStylePort](architecture/native-style-bridge.md) now provides acknowledged
 JS-to-GTK scalar dispatch and retirement. The production native viewer uses it
-for static catalog application on startup and explicit Refresh. The canonical Session Theme lifecycle accepts
-an explicit native style control for acknowledged live attempts and retains
-the synchronous browser contract. Authenticated live viewer wiring follows separately.
+for static catalog application on startup and explicit Refresh. With `--live`,
+the authenticated Session shares one remote observation feed across Theme,
+Project and selected-object attempts. Explicit Refresh re-anchors the Theme and
+awaits the actual GTK receipt. See the [native viewer composition](architecture/native-cluster-viewer.md).
 
 ## The only data and authority path
 
@@ -178,6 +179,5 @@ executes the real authorized portable Images follow through the actor/GTK
 bridge, including causal denied-dependency withdrawal, and holds native requests
 across retirement. Its explicit mock storage is not a remote-cluster proof.
 
-Per-principal EnvironmentProfile selection, richer editing, production native
-live Session adoption, and measured distributed
+Per-principal EnvironmentProfile selection, richer editing and measured distributed
 Lagrange cluster use remain separate acceptance milestones.

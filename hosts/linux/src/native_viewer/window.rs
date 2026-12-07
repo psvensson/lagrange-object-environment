@@ -3,7 +3,7 @@
 use crate::image_read_transport::{install_read_transport, ImageReadTransport};
 use crate::js_env::{
     actor::{JsEnvActor, ShutdownOutcome},
-    native_style_port::{install_native_style_control, NativeStyleControl},
+    native_style_port::{install_native_style_with_receipts, NativeStyleControl},
     renderer_port::{install_renderer_with_realizations, RendererPortHost},
 };
 use crate::linux_adapter::{RealizedIntent, RendererAdapterOps};
@@ -251,7 +251,7 @@ impl Viewer {
                         publish.send_replace(Some(decoded));
                         Ok::<_, rquickjs::Error>(())
                     })?)?;
-                    install_native_style_control(ctx, installed_styles, "__viewerStyle")?;
+                    install_native_style_with_receipts(ctx, installed_styles, "__viewerStyle", live.then_some("__viewerStyleClosed"))?;
                     install_read_transport(ctx, network)
                 }).await;
                 if installed.is_err() {
@@ -263,7 +263,7 @@ impl Viewer {
                 let open = format!(r#"(async () => {{
                   if (!globalThis.__nativeSession) {{
                     const {{createNativeViewer}} = await import('native/viewer-session');
-                    globalThis.__nativeSession = createNativeViewer({{...{config},rendererAdapter:__viewerRenderer,nativeStyle:__viewerStyle,epochFor:globalThis.__viewerEpoch,hostClosing:__viewerClosing,publishStatus:__viewerStatus}});
+                    globalThis.__nativeSession = createNativeViewer({{...{config},rendererAdapter:__viewerRenderer,nativeStyle:__viewerStyle,epochFor:globalThis.__viewerEpoch,hostClosing:__viewerClosing,isStyleRetirementRefusal:globalThis.__viewerStyleClosed,publishStatus:__viewerStatus}});
                   }}
                   return __nativeSession.refresh();
                 }})()"#);
@@ -432,8 +432,8 @@ impl Viewer {
                 self.handles = Some(handles);
                 self.ready = true;
                 self.queue.borrow_mut().intents_enabled = true;
-                self.back.set_sensitive(navigation.can_back);
-                self.forward.set_sensitive(navigation.can_forward);
+                self.back.set_sensitive(!self.busy && navigation.can_back);
+                self.forward.set_sensitive(!self.busy && navigation.can_forward);
                 self.location.set_text(&navigation.current.map_or_else(
                     || "No object selected.".into(),
                     |current| format!("Image: {} · Object: {}",
@@ -441,7 +441,7 @@ impl Viewer {
                 ));
                 self.project.set_sensitive(true);
                 self.inspector.set_sensitive(true);
-                self.status.set_text("Connected · Read only");
+                if !self.busy { self.status.set_text("Connected · Read only"); }
             }
             failure @ (OperationResult::ThemeFailed | OperationResult::ReadFailed) => {
                 self.ready = false;
@@ -483,7 +483,13 @@ impl Viewer {
                         continue;
                     }
                     match result {
-                        Ok(projection) => self.apply_projection(projection),
+                        Ok(completed) => {
+                            // A newer idle update can cross an older success in
+                            // the two channels. Only this receipt releases busy.
+                            let latest = self.live_status.borrow_and_update().clone();
+                            let current = latest.filter(|p| p.revision > completed.revision);
+                            self.apply_projection(current.unwrap_or(completed));
+                        }
                         Err(()) => {
                             self.failed = true;
                             self.status.set_text("Native viewer failed.");
@@ -546,6 +552,7 @@ impl Viewer {
 }
 impl Drop for Viewer {
     fn drop(&mut self) {
+        let _ = self.close.send(true);
         self.renderer.retire_styles();
         {
             let mut input = self.queue.borrow_mut();
@@ -553,7 +560,6 @@ impl Drop for Viewer {
             input.commands.clear();
         }
         self.transport.close();
-        let _ = self.close.send(true);
         let _ = self.renderer.adapter().destroy_all();
     }
 }
