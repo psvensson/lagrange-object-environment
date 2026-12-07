@@ -261,7 +261,8 @@ async function createImageReadService({
             if (!hasEditableText(shown, editableSlot)) return failure('DENIED');
             try {
               if (shown.versionToken !== input.versionToken) {
-                mutation.rejectMismatchedVersion({objectId: editObjectId, versionToken: input.versionToken, authority});
+                await mutation.rejectMismatchedVersion({objectId: editObjectId, versionToken: input.versionToken, authority});
+                return failure('FAILED');
               }
               await mutation.mutate({subject: {kind: 'ref', imageId, objectId: editObjectId},
                 field: {slot: editableSlot}, text: input.text, versionToken: input.versionToken, authority});
