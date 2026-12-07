@@ -14,6 +14,32 @@ test('E4 consumes pinned real source input, and a changed export is refused', ()
   assert.deepEqual(manifest.packages, [{name: 'YAXO', requires: []}]);
 });
 
+test('YAXO refuses changed source or scope before any runtime operation', async () => {
+  const {admitYaxoApplication, scopeBytes} = await import('../examples/native-cluster/yaxo-application.js');
+  const corrupt = bytes => {
+    const changed = Buffer.from(bytes);
+    changed[changed.length - 1] ^= 1;
+    return changed;
+  };
+  const runtime = new Proxy({}, {get() { throw new Error('unexpected runtime access'); }});
+  assert.throws(() => admitYaxoApplication({runtime, sourceManifest: corrupt(manifestBytes)}),
+    /canonical Cuis export byte identity/);
+  assert.throws(() => admitYaxoApplication({runtime, sourceScope: corrupt(scopeBytes)}), /exact M4 import scope/);
+});
+
+test('YAXO rejects external providers before creating the application image', async () => {
+  for (const [toolchains, foreign] of [[['external'], []], [[], ['foreign']]]) {
+    let creations = 0;
+    const runtime = {
+      toolchainProviders: {list: () => toolchains},
+      foreignRuntimeProviders: {list: () => foreign},
+      images: {createImage() { creations++; }},
+    };
+    await assert.rejects(prepare(runtime), /YAXO requires an image without/);
+    assert.equal(creations, 0);
+  }
+});
+
 test('E4 real application lane is required in CI', () => {
   if (process.env.LAGRANGE_IMAGES_REQUIRED === '1') assert.ifError(loadError);
 });
