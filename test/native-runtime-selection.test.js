@@ -14,7 +14,7 @@ const MANIFEST = {name: 'lagrange-server', version: SOURCE_DEVELOPMENT.version, 
   main: 'src/public-api.js', exports: {'.': './src/public-api.js'}};
 const ENTRY = 'throw new Error("Admission must not import this public entry");\n';
 
-async function sourceFixture(t, {manifest = MANIFEST, lock = true, linkedEntry = false} = {}) {
+async function sourceFixture(t, {manifest = MANIFEST, lock = true, linkedEntry = false, revision = SOURCE_DEVELOPMENT.revision} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'oe-runtime-source-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   await mkdir(join(root, 'src'));
@@ -30,7 +30,7 @@ async function sourceFixture(t, {manifest = MANIFEST, lock = true, linkedEntry =
   // A tiny fixture cannot hash to the production commit. Replace only this
   // read; root/cleanliness/tracked-file checks still execute real git.
   const executeGit = (command, args, options) => args.join(' ') === 'rev-parse HEAD'
-    ? Promise.resolve({stdout: SOURCE_DEVELOPMENT.revision + '\n', stderr: ''})
+    ? Promise.resolve({stdout: revision + '\n', stderr: ''})
     : execute(command, args, options);
   return {root, git, executeGit, options: {lagrangeCheckout: root}};
 }
@@ -61,6 +61,23 @@ test('wrong actual revision and a nested directory cannot acquire source admissi
   for (const lagrangeCheckout of ['', null, 12]) {
     await assert.rejects(admitRuntimeSelection({lagrangeCheckout}), /source repository root/);
   }
+});
+
+test('source admission refuses obsolete commits even with the current manifest', async (t) => {
+  for (const revision of [
+    '22b502ad77784f4c7b1ca9d082c6c86cbc9ac778',
+    '1fa3d38a02b668e35f59355175af7e2c2eea47fc',
+  ]) {
+    const f = await sourceFixture(t, {revision});
+    await assert.rejects(admitRuntimeSelection(f.options, {executeGit: f.executeGit}),
+      /Lagrange checkout must be/);
+  }
+});
+
+test('source admission refuses the previous 0.4.2 manifest at the admitted commit', async (t) => {
+  const priorManifest = await sourceFixture(t, {manifest: {...MANIFEST, version: '0.4.2'}});
+  await assert.rejects(admitRuntimeSelection(priorManifest.options, {executeGit: priorManifest.executeGit}),
+    /must expose src\/public-api.js/);
 });
 
 test('source admission rejects the published package version at the correct source revision', async (t) => {

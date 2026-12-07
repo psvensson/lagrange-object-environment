@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: psvensson/lagrange
-          ref: 22b502ad77784f4c7b1ca9d082c6c86cbc9ac778
+          ref: ea27d5847bce68e8340e3456b23fdf1d6e1662f4
           path: lagrange-source
       - uses: actions/checkout@v5
         with:
