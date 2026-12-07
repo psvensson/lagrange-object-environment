@@ -189,7 +189,18 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       canForward: receipt !== null && cursor < visits.length - 1,
     });
   }
-  function commitPresentation(ref, descriptor, token, previous, {mode, index} = {}) {
+  // The actual renderer uses field iteration order for gesture ordinals. Keep
+  // the admitted ordered data alongside this one transient receipt, so later
+  // mutation of a provider's nested values cannot change what was realized.
+  function inspectorData(descriptor, token) {
+    if (descriptor.kind !== 'inspector' || typeof token !== 'string' || !token) return null;
+    return JSON.stringify(assertDataRepresentable(descriptor, 'presentationDescriptor'));
+  }
+  function stillShowsData(receipt, token) {
+    try { return inspectorData(receipt.descriptor, token) === receipt.data; }
+    catch { return false; } // a mutated, invalid old descriptor must be replaced
+  }
+  function commitPresentation(ref, descriptor, token, data, previous, {mode, index} = {}) {
     const key = selectionKey(ref);
     if (mode === 'root' || previous === null || currentPresentation !== previous
         || (mode === 'reread' && previous.key !== key)) {
@@ -201,7 +212,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       visits = [...visits.slice(0, cursor + 1), ref].slice(-HISTORY_LIMIT);
       cursor = visits.length - 1;
     }
-    currentPresentation = Object.freeze({ref, key, descriptor});
+    currentPresentation = Object.freeze({ref, key, descriptor, data});
     pairInspectorToken(token, currentPresentation);
   }
 
@@ -271,6 +282,8 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     const key = selectionKey(ref);
     const previous = liveCurrentPresentation();
     const before = compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor;
+    const echoReceipt = transition.passive && previous?.key === key && previous.descriptor === before
+      && previous === inspectorTokenReceipt ? previous : null;
     const stillSelected = () => !signal?.aborted
       && selectionKey(selectionModel.selectedSubject()) === key;
     function revokeReadToken() {
@@ -297,6 +310,13 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       }
       const context = {...(presentation.context ?? {}), writable: result.writableSlots ?? writable};
       const descriptor = toDescriptor({...presentation, context});
+      const token = result.versionToken ?? null;
+      const data = inspectorData(descriptor, token);
+      if (echoReceipt && live && echoReceipt === currentPresentation && echoReceipt === inspectorTokenReceipt
+          && data !== null && token === inspectorVersionToken && data === echoReceipt.data
+          && stillShowsData(echoReceipt, token)) {
+        return before;
+      }
       // The old display may be edited while the read waits, but never while a
       // replacement attach is outstanding. A stale completion cannot revive it.
       clearInspectorToken();
@@ -309,7 +329,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           invalidateCurrentPresentation();
           return null;
         }
-        commitPresentation(ref, descriptor, result.versionToken ?? null, previous, transition);
+        commitPresentation(ref, descriptor, token, data, previous, transition);
         return descriptor;
       } finally {
         inFlightPresentation = null;
@@ -342,13 +362,15 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
         });
         const context = {...(rootPresentation.context ?? {}), writable: result.writableSlots ?? writable};
         const descriptor = toDescriptor({...rootPresentation, context});
+        const token = result.versionToken ?? null;
+        const data = inspectorData(descriptor, token);
         await compositor.openView({
           viewId: INSPECTOR_VIEW_ID,
           viewDescriptor: descriptorFor(INSPECTOR_VIEW_ID),
           presentationDescriptor: descriptor,
         });
         if (compositor.liveView(INSPECTOR_VIEW_ID)?.presentationDescriptor === descriptor) {
-          commitPresentation(ref, descriptor, result.versionToken ?? null, null, {mode: 'root'});
+          commitPresentation(ref, descriptor, token, data, null, {mode: 'root'});
         } else {
           invalidateCurrentPresentation();
         }
@@ -482,7 +504,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           if (request.change !== null) deferredObservation ??= request;
           return DEFERRED_READ;
         }
-        return readSelectedInLane(request.ref, request, {mode: 'reread'}, owned);
+        return readSelectedInLane(request.ref, request, {mode: 'reread', passive: request.change !== null}, owned);
       }, owned);
       if (owned.aborted) return null;
       if (!request) return null; // no matching selection at startup

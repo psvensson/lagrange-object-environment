@@ -205,7 +205,12 @@ A true push/subscribe feed would be an image-level addition. Per ADR 0002 that i
 
 Slice A proves the binding, authenticated transport and bounded lease mechanics.
 B1 adopts the lease in ThemeResolver and browser Session Theme composition.
-ProjectBrowser anchors before its first authorized browse and rereads on visible changes. EnvironmentShell anchors before observing the selected inspector. The explicit v2 native viewer composes both with the Session Theme attempt. Live GTK behavior and real source-cluster observation have separate proofs.
+ProjectBrowser anchors before its first authorized browse and rereads on visible changes. EnvironmentShell anchors before observing the selected inspector. Each matching
+change triggers a fresh authorized read. An echo with the same current receipt,
+nonempty opaque token and complete ordered inspector descriptor keeps the
+existing renderer realization, focus, typed input and gesture epoch. The follow
+reports that actual descriptor. A changed token, field order or disclosure
+rebinds the inspector. Explicit Refresh and navigation always present their reads. The explicit v2 native viewer composes both with the Session Theme attempt. Live GTK behavior and real source-cluster observation have separate proofs.
 
 ## Alternatives considered
 
