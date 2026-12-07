@@ -805,12 +805,20 @@ test('three semantic leases share one authenticated Images observation anchor an
     await shell.selectObject(selectedRef, {sourceViewId:browser.viewId});
     selected = shell.followSelected({...live, imageId:IMAGE, onUpdate() { selectedUpdates++; }});
     await selected.ready;
+    const full = () => assert.rejects(adapter.openObservation({imageId:IMAGE}), /at most three/);
+    await full();
     await putToken(f.runtime, selectedRef.objectId, 'text.primary', 'color', text('#112233'));
     await waitForThemeProof(() => styles.length === 2 && projectUpdates === 1 && selectedUpdates === 1, 'three owner deliveries');
     await selected.stop();
     await putToken(f.runtime, selectedRef.objectId, 'text.primary', 'color', text('#445566'));
     await waitForThemeProof(() => styles.length === 3 && projectUpdates === 2, 'two remaining owner deliveries');
     assert.equal(selectedUpdates, 1);
+    selected = shell.followSelected({...live, imageId:IMAGE, onUpdate() { selectedUpdates++; }});
+    await selected.ready;
+    await full();
+    await putToken(f.runtime, selectedRef.objectId, 'text.primary', 'color', text('#556677'));
+    await waitForThemeProof(() => styles.length === 4 && projectUpdates === 3 && selectedUpdates === 2,
+      'all three restored deliveries');
     assert.deepEqual(errors, []);
     assert.equal(anchors, 1);
     assert.equal(peak, 1);

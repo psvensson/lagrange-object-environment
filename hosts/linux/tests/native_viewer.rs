@@ -61,6 +61,7 @@ struct Hold {
 struct Data {
     name: String,
     child: String,
+    root_target: String,
     deny: bool,
     deny_project: bool,
     deny_object: Option<String>,
@@ -87,6 +88,7 @@ impl Fixture {
         let data = Arc::new(Mutex::new(Data {
             name: "Native Project".into(),
             child: "b".into(),
+            root_target: "root".into(),
             deny: false,
             deny_project: false,
             deny_object: None,
@@ -205,7 +207,7 @@ fn reply(mut stream: TcpStream, body: Value, state: &Mutex<Data>) {
             json!({"kind":"object.put", "objectId":id, "cursor":(i+1).to_string()})).collect();
         json!({"events":events,"cursor":state.changes.len().to_string()})
     } else if operation == "project" {
-        json!({"descriptor":{"projectId":"p","name":state.name,"members":if state.empty {vec![]} else {vec![json!({"key":"root","role":"application-root","target":{"kind":"ref","imageId":"i","objectId":"root"}}),json!({"key":"denied","role":"object","target":{"kind":"ref","imageId":"i","objectId":"denied"}})]}},"versionToken":"opaque-project"})
+        json!({"descriptor":{"projectId":"p","name":state.name,"members":if state.empty {vec![]} else {vec![json!({"key":"root","role":"application-root","target":{"kind":"ref","imageId":"i","objectId":state.root_target}}),json!({"key":"denied","role":"object","target":{"kind":"ref","imageId":"i","objectId":"denied"}})]}},"versionToken":"opaque-project"})
     } else if let Some(record) = state.theme.get(object) {
         record.clone()
     } else if let Some(record) = state.objects.get(object) {
@@ -453,6 +455,83 @@ fn authenticated_live_viewer(rt: &tokio::runtime::Runtime) {
     assert_eq!(app.stopped(), Some(false));
     assert!(app.join_stopped().is_err());
     app.window().destroy();
+}
+
+// A separate actor drives the unmodified production guest. Only the test
+// renderer wrapper can delay a concrete operation after actual GTK dispatch.
+fn live_guest_races(rt: &tokio::runtime::Runtime) {
+    use lagrange_host_linux::{
+        image_read_transport::install_read_transport,
+        images_composition::public_entry_loader::PublicEntryCompositionLoader,
+        js_env::{actor::{JsEnvActor, ShutdownOutcome}, native_style_port::install_native_style_with_receipts,
+            renderer_port::{install_renderer_with_realizations, RendererPortHost}},
+        native_viewer::environment_loader,
+    };
+    use rquickjs::{prelude::Async, Function};
+    use std::{cell::RefCell, rc::Rc};
+    for mode in ["create-error", "attach-clean", "attach-error", "compensate-error",
+        "present-clean", "present-error", "gesture", "member"] {
+        let fixture = Fixture::new();
+        let data = fixture.data.clone();
+        let transport = ImageReadTransport::new(&fixture.origin, TOKEN, None, Duration::from_secs(2),
+            rt.handle().clone()).unwrap();
+        let network = transport.clone();
+        let env = environment_loader().with_module("test/live-races", include_str!("support/live-viewer-races.js"));
+        let (loader, _) = PublicEntryCompositionLoader::new(env).unwrap();
+        let actor = JsEnvActor::spawn(loader).unwrap();
+        let (mut owner, tx) = RendererPortHost::new(Box::new(|_| Err("GLB not requested".into())));
+        let emitted = Rc::new(RefCell::new(None));
+        let capture = emitted.clone();
+        owner.adapter().set_intent_sink(Rc::new(move |event| { capture.replace(Some(event)); }));
+        let (gestures, requested) = mpsc::channel::<(String, tokio::sync::oneshot::Sender<String>)>();
+        rt.block_on(actor.with_context(move |ctx| {
+            let style = tx.style_control();
+            install_renderer_with_realizations(ctx, tx, "actualRenderer", Some("actualEpoch"))?;
+            install_native_style_with_receipts(ctx, style, "actualStyle", Some("actualStyleClosed"))?;
+            install_read_transport(ctx, network)?;
+            ctx.globals().set("retargetProject", Function::new(ctx.clone(), move || {
+                let mut state = data.lock().unwrap();
+                state.root_target = "replacement".into();
+                state.changes.push("root".into());
+            })?)?;
+            ctx.globals().set("takeGtkGesture", Function::new(ctx.clone(), Async(move |handle: String| {
+                let (reply, receipt) = tokio::sync::oneshot::channel();
+                gestures.send((handle, reply)).unwrap();
+                async move { receipt.await.unwrap() }
+            }))?)
+        })).unwrap();
+        let sender = actor.clone_sender();
+        let source = format!("import('test/live-races').then(m=>m.runLiveRace('{mode}'))");
+        let (complete, mut response) = tokio::sync::oneshot::channel();
+        rt.spawn(async move { let _ = complete.send(sender.eval_async(&source).await); });
+        let pane = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let result = loop {
+            owner.pump();
+            if let Ok((handle, reply)) = requested.try_recv() {
+                owner.adapter().mount_gtk_surface(&handle, &pane).unwrap();
+                buttons(&pane)[0].emit_clicked();
+                let event = emitted.take().expect("actual GTK activation");
+                assert!(owner.adapter().realization_is_current(&event));
+                reply.send(json!({"handle":event.surface_handle, "epoch":event.epoch.to_string(),
+                    "intent":event.intent}).to_string()).unwrap();
+            }
+            if let Ok(receipt) = response.try_recv() { break receipt.unwrap(); }
+            assert!(Instant::now() < deadline, "guest did not settle {mode}");
+            thread::sleep(Duration::from_millis(1));
+        };
+        let observed: Value = serde_json::from_str(&result).unwrap();
+        if mode == "gesture" || mode == "member" {
+            let initial = if mode == "member" { json!("read-failed") } else { Value::Null };
+            assert_eq!(observed, json!([initial, "replacement"]), "{mode}");
+            assert_eq!(fixture.reads().iter().filter(|id| *id == "root").count(), 0, "stale target never read");
+            assert_eq!(fixture.reads().iter().filter(|id| *id == "replacement").count(), 1);
+        } else {
+            assert_eq!(observed, json!([false, if mode.ends_with("clean") {"clean"} else {"actual"}]), "{mode}");
+        }
+        transport.close();
+        assert_eq!(rt.block_on(actor.shutdown()), ShutdownOutcome::Clean);
+    }
 }
 
 fn navigation_controls(rt: &tokio::runtime::Runtime) {
@@ -945,6 +1024,7 @@ fn real_gtk_viewer_and_existing_binary() {
     close(&mut offline);
     navigation_controls(&rt);
     authenticated_live_viewer(&rt);
+    live_guest_races(&rt);
     binary(&fixture);
 }
 fn binary(fixture: &Fixture) {
