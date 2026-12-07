@@ -53,6 +53,8 @@ test('v3 rejects malformed read metadata, injected edit receipts and a changed r
     ['object', success({record, editableSlot: 'caption', objectId: 'leak'})],
     ['object', success({record, editableSlot: ['caption']})],
     ['object', success({record, editableSlot: 'absent'})],
+    ...[{}, {value: 2}].map(fields => ['object', success({record: {...record,
+      slots: {caption: {kind: 'text', ...fields}}}, editableSlot: 'caption'})]),
     ['object', success({record: {...record, slots: {caption: {kind: 'ref', imageId, objectId: 'ref'}}},
       editableSlot: 'caption'})],
     ['object', success({record: {...record, versionToken: ''}, editableSlot: null})],
