@@ -369,6 +369,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
 
   let activeFollow = null;
   const DEFERRED_READ = Symbol('deferred inspector read');
+  const RETRY_STARTUP = Symbol('startup selection changed');
 
   // The generation owns one image-wide lease. Selection, authorized reread
   // and presentation still use the same inspector lane as navigation and edits.
@@ -379,7 +380,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     activeFollow?.stop();
     const controller = new AbortController();
     const owned = controller.signal;
-    let lease, leaseRetirement, reporting, resumeStartup;
+    let lease, leaseDone, leaseRetirement, reporting, resumeStartup;
     const drains = new Set();
     const errors = [];
     let acceptReady, rejectReady;
@@ -390,8 +391,14 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     function stopLease() {
       if (!lease || leaseRetirement) return;
       leaseRetirement = (async () => {
-        try { await lease.stop(); } catch (error) { errors.push(error); }
-        await lease.done; // its single error observer was attached on acquisition
+        try {
+          if (typeof lease.stop === 'function') {
+            const stopped = lease.stop();
+            if (leaseDone) await stopped;
+            else Promise.resolve(stopped).catch(() => {}); // malformed handoff has no retirement contract
+          }
+        } catch (error) { errors.push(error); }
+        await leaseDone; // only an admitted lease owns a stable retirement receipt
       })();
       leaseRetirement.catch(() => {});
     }
@@ -401,11 +408,11 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       if (deferredObservation?.signal === owned) deferredObservation = null;
       signal?.removeEventListener('abort', externalAbort);
       controller.abort();
-      rejectReady(reason ?? owned.reason);
+      rejectReady(reason === FOLLOW_STOPPED ? owned.reason : reason);
       wakeStartup();
       stopLease();
     }
-    function stop() { fence(); return done; }
+    function stop() { fence(FOLLOW_STOPPED); return done; }
     function externalAbort() { stop(); }
     function failed(error) {
       errors.push(error);
@@ -425,13 +432,21 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     function requestFor(ref, change) {
       return Object.freeze({ref, key: selectionKey(ref), authority, readBlockId, signal: owned, change, drain});
     }
-    async function read(request) {
+    async function read(request = null) {
       // A foreground navigation may still own the lane. Once this follow
       // actually enters, keep the operation receipt across cancellation:
       // readSelectedInLane releases a held navigator but joins its renderer.
       let admitted;
       const descriptor = await whileFollowing(owned, () => enqueueReread(() => {
-        if (owned.aborted || selectionKey(selectionModel.selectedSubject()) !== request.key) return null;
+        if (owned.aborted) return null;
+        if (!request) {
+          // Navigation ahead of startup may have changed what is on screen.
+          // Use the follow read context for the subject at admission.
+          const ref = selectedRef();
+          if (!ref) return null;
+          request = requestFor(ref, null);
+        }
+        if (selectionKey(selectionModel.selectedSubject()) !== request.key) return null;
         if (editInFlight > 0) {
           // A read already queued when the edit started must not displace
           // an invalidation that was accepted later.
@@ -444,6 +459,10 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       if (owned.aborted) {
         await admitted;
         return null;
+      }
+      if (!request) return null; // no matching selection at startup
+      if (request.change === null && (!descriptor || selectionKey(selectionModel.selectedSubject()) !== request.key)) {
+        return RETRY_STARTUP;
       }
       if (request.change !== null) {
         if (descriptor === DEFERRED_READ) await onDeferred?.(request.change);
@@ -464,36 +483,41 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     }
     async function initialize() {
       while (!owned.aborted) {
-        const ref = selectedRef();
-        if (!ref) return;
+        const descriptor = await read();
+        if (descriptor === RETRY_STARTUP) continue;
+        if (descriptor !== DEFERRED_READ) return;
         if (editInFlight > 0) {
           await new Promise(resolve => { resumeStartup = resolve; });
           resumeStartup = null;
-          continue;
         }
-        const descriptor = await read(requestFor(ref, null));
-        if (descriptor !== DEFERRED_READ) return;
       }
     }
     const unexpectedEnd = () => new Error('Selected observation ended unexpectedly');
     async function run() {
       if (owned.aborted) return;
+      let iterator;
       try {
         lease = await openObservation({imageId, signal: owned});
-        if (!lease) throw new TypeError('Selected observation requires a lease');
+        const receipt = lease?.done;
+        if (typeof receipt?.then !== 'function') throw new TypeError('Selected observation requires a lease retirement receipt');
+        const retirement = Promise.resolve(receipt);
+        retirement.catch(() => {}); // a malformed handoff may already be rejecting
+        if (typeof lease.stop !== 'function' || typeof lease.cursor !== 'string' || !lease.cursor
+            || typeof lease.changes?.[Symbol.asyncIterator] !== 'function') {
+          throw new TypeError('Invalid selected observation lease');
+        }
+        iterator = lease.changes[Symbol.asyncIterator]();
+        if (typeof iterator?.next !== 'function') throw new TypeError('Invalid selected observation iterator');
+        leaseDone = retirement;
+        leaseDone.then(() => { if (!owned.aborted) failed(unexpectedEnd()); }, failed);
       } catch (error) {
         if (!owned.aborted) failed(error);
       }
-      if (lease) {
-        lease.done.then(
-          () => { if (!owned.aborted) failed(unexpectedEnd()); },
-          failed,
-        );
+      if (leaseDone) {
         try {
           if (!owned.aborted) await initialize();
           if (!owned.aborted) {
             acceptReady();
-            const iterator = lease.changes[Symbol.asyncIterator]();
             while (!owned.aborted) {
               const item = await whileFollowing(owned, () => iterator.next()).catch(error => {
                 if (owned.aborted) return FOLLOW_STOPPED;
@@ -516,8 +540,8 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
         } catch (error) {
           failed(error);
         }
-        stopLease();
       }
+      stopLease();
       await leaseRetirement?.catch(() => {});
       await Promise.all(drains);
       try { await reporting; } catch (error) { errors.push(error); }

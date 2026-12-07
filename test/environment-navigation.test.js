@@ -1024,3 +1024,78 @@ test('stopping a follow queued behind a foreground read retires without invalida
   await h.shell.goForward();
   assert.equal(h.reads.some(({blockId}) => blockId === 'queued'), false);
 });
+
+test('selected follow startup reads the selection admitted ahead of it under the follow authority', bounded, async t => {
+  const h = harness(t);
+  const a = h.put(ref('a')), b = h.put(ref('b'), 'foreground-only secret', 'private-token');
+  await h.shell.openWorkspace(a);
+  await h.shell.selectObject(a);
+  const entered = h.gate(), release = h.gate();
+  const restricted = {principal: 'restricted'};
+  h.readWith(async request => {
+    if (request.blockId === 'held') { entered.resolve(); await release.promise; }
+    if (request.authority === restricted && request.objectId === 'b') {
+      throw Object.assign(new Error('B is private'), {name: 'AuthorityError'});
+    }
+    return h.normalRead(request);
+  });
+  const held = h.shell.inspectSelected({readBlockId: 'held'});
+  await entered.promise;
+  const navigation = h.shell.selectObject(b, {readBlockId: 'foreground'});
+  const changes = feed();
+  const follow = h.follow({openObservation: changes.openObservation, authority: restricted, readBlockId: 'follow'});
+  await turn();
+  release.resolve();
+  await held;
+  assert.equal((await navigation).parameters.fields.title.value, 'foreground-only secret');
+  await follow.ready;
+  const followReads = h.reads.filter(r => r.authority === restricted);
+  assert.deepEqual(followReads.map(r => [r.objectId, r.blockId]), [['b', 'follow']]);
+  assert.equal(h.descriptor().kind, 'unauthorized-reference');
+  assert.equal(h.shell._inspectorToken().token, null);
+  assert.deepEqual(h.shell.navigationState(), {current: b, canBack: true, canForward: false});
+  assert.equal((await h.shell.goBack()).subject.objectId, 'a', 'the startup reread added no visit');
+  await follow.stop();
+});
+
+test('selected follow preserves null and undefined operational rejection reasons on every startup channel', bounded, async t => {
+  for (const stage of ['opener', 'lease']) {
+    for (const reason of [null, undefined]) {
+      const h = harness(t);
+      const changes = feed(), errors = [];
+      if (stage === 'lease') changes.fail(reason);
+      const follow = h.follow({
+        openObservation: stage === 'lease' ? changes.openObservation : () => Promise.reject(reason),
+        onError: error => errors.push(error),
+      });
+      const outcomes = await Promise.allSettled([follow.ready, follow.done]);
+      assert.deepEqual(outcomes, [{status: 'rejected', reason}, {status: 'rejected', reason}]);
+      assert.deepEqual(errors, [reason]);
+      assert.equal(changes.stops, stage === 'lease' ? 1 : 0);
+    }
+  }
+});
+
+test('selected follow refuses malformed lease handoffs before ready and attempts available cleanup once', bounded, async t => {
+  for (const defect of ['absent', 'done', 'stop', 'changes', 'iterator', 'cursor']) {
+    const h = harness(t);
+    const external = new AbortController();
+    const errors = [];
+    let stops = 0;
+    const lease = {cursor: 'opaque', changes: { [Symbol.asyncIterator]() { return {next() { return new Promise(() => {}); }}; }},
+      done: new Promise(() => {}), stop() { stops++; }};
+    if (defect === 'iterator') lease.changes = {[Symbol.asyncIterator]: () => ({})};
+    else delete lease[defect];
+    const follow = h.follow({signal: external.signal, openObservation: async () => defect === 'absent' ? null : lease,
+      onError: error => errors.push(error)});
+    let outcomes;
+    Promise.allSettled([follow.ready, follow.done]).then(results => { outcomes = results; });
+    await turn();
+    assert.ok(outcomes, defect + ' stranded a receipt');
+    assert.ok(errors[0] instanceof TypeError);
+    assert.deepEqual(outcomes, [{status: 'rejected', reason: errors[0]}, {status: 'rejected', reason: errors[0]}]);
+    assert.equal(errors.length, 1);
+    assert.equal(getEventListeners(external.signal, 'abort').length, 0);
+    assert.equal(stops, ['absent', 'stop'].includes(defect) ? 0 : 1);
+  }
+});

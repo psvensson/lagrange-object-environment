@@ -87,7 +87,9 @@ shell. Composition binds observation authority to the opener and supplies the
 inspector's read context separately. The frozen handle has stable `ready`,
 `stop` and `done` members. Start it and await `ready` before selecting an
 object. Starting with an existing selection first acquires the lease, then
-rereads that selection on the navigation lane. This preserves the visit.
+rereads the subject current at admission to the navigation lane, under the
+follow's own read authority. This preserves the visit even when another
+navigation was queued ahead of startup.
 Matching changes trigger fresh reads. The update callback receives the actual
 admitted descriptor and original change while the descriptor is still current.
 
