@@ -60,20 +60,25 @@ for (const boundary of ['dispatch', 'execution']) test('real tokenizer cancellat
     await real.images.createImage({id: IMAGE});
     const controller = new AbortController();
     const reason = new Error('stopped after dispatch');
-    let sends = 0, executions = 0;
+    let sends = 0, executions = 0, nativeFailure;
     const runtime = {...real, invocations: {async sendMessage(...args) {
       const activation = await real.invocations.sendMessage(...args);
       sends++;
       if (boundary === 'dispatch') controller.abort(reason);
       return activation;
-    }}, executor: {execute(activation, options) {
+    }}, executor: {async execute(activation, options) {
       executions++;
       assert.equal(options.signal, controller.signal);
       controller.abort(reason);
-      return real.executor.execute(activation, options);
+      try { return await real.executor.execute(activation, options); }
+      catch (error) { nativeFailure = error; throw error; }
     }}};
     await assert.rejects(admitYaxoApplication({runtime})({api, imageId: IMAGE, editing: true, signal: controller.signal}),
-      error => boundary === 'dispatch' ? error === reason : error.name === 'ActivationCancelledError');
+      error => error === reason);
+    if (boundary === 'execution') {
+      assert.equal(nativeFailure.name, 'ActivationCancelledError');
+      assert.equal(nativeFailure.reason, reason);
+    }
     assert.deepEqual([sends, executions], [1, boundary === 'dispatch' ? 0 : 1]);
   } finally { await real.close(); }
 });

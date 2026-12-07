@@ -161,6 +161,22 @@ test('a clean stop exits without spending the armed shutdown ceiling', {timeout:
   assert.equal(worker.stderr, '');
 });
 
+for (const [mode, code] of [['owned', 0], ['late', 0], ['independent', 1], ['aggregate', 1], ['cleanup', 1]]) {
+  test('real worker attributes install cancellation: ' + mode, {timeout: 5000}, async t => {
+    const worker = await ownedWorker(t, 'cancel-install-' + mode);
+    await worker.ready();
+    await worker.request(1, 'start');
+    worker.child.send({id: 2, command: 'install'});
+    await worker.until(async () => (await worker.events()).includes('installed'));
+    worker.child.kill('SIGTERM');
+    assert.deepEqual(await worker.close, {code, signal: null});
+    assert.equal((await worker.events()).at(-1), 'runtime-close');
+    assert.equal(worker.messages.some(message => message.id === 2), false);
+    assert.equal(worker.stderr.includes('"phase":"operation"'), mode === 'independent' || mode === 'aggregate');
+    assert.equal(worker.stderr.includes('"phase":"cleanup"'), mode === 'cleanup');
+  });
+}
+
 for (const mode of ['slow-init', 'slow-start', 'slow-listen']) {
   test(`parent disconnect during ${mode} retains acquisitions and never disconnects twice`, {timeout: 5000}, async (t) => {
     const worker = await ownedWorker(t, mode);

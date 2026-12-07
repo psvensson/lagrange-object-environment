@@ -22,6 +22,7 @@ function cleanupRuntimePort(runtime, record) {
 export function createDemoNodeLifecycle({configuration, role, createRuntime,
   createDeployment, createService, evidenceDirectory}) {
   let runtime, deployment, service, operation, shutdown, installController;
+  const installStopReason = new Error('Demo node stopping');
   const evidence = evidenceDirectory ? createDemoSnapshotWriter(evidenceDirectory) : null;
   let state = 'created', stopping = false;
   const failures = [];
@@ -74,7 +75,7 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
         deployment = await createDeployment(cleanupRuntimePort(runtime, recordCleanupFailure), recordCleanupFailure,
           installController.signal);
       } finally { installController = null; }
-      if (stopping) throw new Error('Demo node stopping');
+      if (stopping) throw installStopReason;
       service = await createService(deployment.service);
       if (stopping) throw new Error('Demo node stopping');
       const address = await service.listen({host: '127.0.0.1', port: 0});
@@ -107,6 +108,7 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
       operation = perform(command).finally(() => { operation = null; });
       return operation;
     },
+    isInstallStop(error) { return stopping && error === installStopReason; },
     shutdownReceipts(origin) {
       return shutdownStages.map(({name, start, end, outcome}) => {
         const times = 'startMs=' + Math.floor(start - origin) +
@@ -127,7 +129,7 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
         if (failures.length) throw new AggregateError(failures, 'Demo node cleanup incomplete');
       })();
       // Publish the shutdown receipt before signalling a possibly reentrant listener.
-      installController?.abort(new Error('Demo node stopping'));
+      installController?.abort(installStopReason);
       return shutdown;
     },
   };

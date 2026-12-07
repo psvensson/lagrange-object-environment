@@ -153,7 +153,7 @@ endpoint change but cannot prove uninterrupted progress or stagnation.
 
 The seed installs the real Images schema and demonstration graph once.
 Any refusal, including `FORMATION_PENDING` after a ready probe, fails the run
-without retrying the write. The prospective 600-second source startup budget
+without retrying the write. The 600-second source browse startup budget
 includes the actual native client's `native-viewer-ready` event after its window maps.
 The interactive session itself has no lifetime timeout. The configuration
 delegate produces the nodes, topology declaration and selected startup budget
@@ -228,7 +228,7 @@ obtain independent full before/after graph and history snapshots; their equality
 must hold after the read-only journey. These controls exist only on the parent's
 private IPC channel after installation.
 
-The complete source acceptance is bounded to 900 seconds, with semantic work
+The complete source browse acceptance is bounded to 900 seconds, with semantic work
 cancelled by 885 seconds to retain 15 seconds for cleanup. Its 600-second startup
 budget covers worker startup, membership and seed readiness, image installation,
 the baseline snapshot, unauthenticated refusal and actual mapped CLI. Each

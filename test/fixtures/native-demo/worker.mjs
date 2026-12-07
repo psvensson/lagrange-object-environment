@@ -46,8 +46,16 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
   record('initialized');
   return createDemoNodeLifecycle({configuration: {}, role: mode === 'joiner' || (ceilingFixture && !seedFixture) ? 'joiner' : 'seed',
     evidenceDirectory, createRuntime: () => runtime,
-    async createDeployment() {
+    async createDeployment(_port, recordCleanupFailure, signal) {
       record('installed');
+      if (mode.startsWith('cancel-install-')) {
+        await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+        if (mode === 'cancel-install-independent') throw Object.assign(new Error(signal.reason.message),
+          {name: 'ActivationCancelledError', reason: new Error(signal.reason.message)});
+        if (mode === 'cancel-install-aggregate') throw new AggregateError([signal.reason, new Error('independent')]);
+        if (mode === 'cancel-install-cleanup') recordCleanupFailure(new Error('independent cleanup'));
+        if (mode !== 'cancel-install-late') throw signal.reason;
+      }
       return {service: {}, provenance: {backend: 'fixture', durable: true},
         async snapshot() { record('snapshot-enter'); if (mode === 'slow-snapshot') await sleep(80);
           return {history: Array.from({length: 800}, (_, index) => ({index, value: 'history'.repeat(20)}))}; },

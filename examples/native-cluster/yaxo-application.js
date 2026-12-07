@@ -71,7 +71,14 @@ async function installYaxoApplication({api, runtime, imageId, editing, manifest,
       languageId: 'symmetric-smalltalk', receiver, message: api.textValue(selector), arguments: args,
     }, {dispatchImage: imageId});
     check();
-    return runtime.executor.execute(activation, {signal});
+    try { return await runtime.executor.execute(activation, {signal}); }
+    catch (error) {
+      // The public executor carries the caller's exact signal reason on its
+      // cancellation error. Preserve all independent VM or cleanup failures.
+      if (signal?.aborted && error?.name === 'ActivationCancelledError' && error.reason === signal.reason
+          && !(error instanceof AggregateError)) throw signal.reason;
+      throw error;
+    }
   };
   await stage('tokenizer initialization', () => send(classRef('XMLTokenizer'), 'initialize'));
   const stream = await stage('parse input', () => send(api.textValue(XML), 'readStream'));
