@@ -34,24 +34,26 @@ async function credential(path) {
 export async function createDevelopmentDeployment(config, {stage = () => {}, lagrangeRuntime = null, cleanupFailure = () => {}, installLiveAcceptance} = {}) {
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
-  const ports = [config.restPort, config.adminPort, config.transportPort];
-  assert(ports.every((port) => Number.isSafeInteger(port) && port > 0 && port <= 65535));
-  assert.equal(new Set(ports).size, 3);
   // A local demo worker may transfer its already-started seed into the public
   // Images backend. That backend owns closure; the worker retains a raw-handle
   // safety net for failures before a deployment can be returned.
-  const start = api => api.createRuntime({backend: lagrangeRuntime
-    ? {instance: new api.LagrangeBackend({runtime: lagrangeRuntime})}
-    : {
-    mode: 'lagrange', lagrangeSpecifier: selection.specifier,
-    configuration: {
-      logging: {level: 'error', prettyPrint: false},
-      node: {id: '550e8400-e29b-41d4-a716-446655440036', restApiPort: config.restPort, wsPort: config.transportPort},
-      admin: {websocketPort: config.adminPort},
-      messageGroup: {replicaCount: 3}, partition: {defaultReplicaCount: 3},
-      storage: {dataDir: config.dataDir}, worker: {maxThreads: 2, minThreads: 2},
-    },
-  }});
+  const start = api => {
+    const ports = [config.restPort, config.adminPort, config.transportPort];
+    assert(ports.every((port) => Number.isSafeInteger(port) && port > 0 && port <= 65535));
+    assert.equal(new Set(ports).size, 3);
+    return api.createRuntime({backend: lagrangeRuntime
+      ? {instance: new api.LagrangeBackend({runtime: lagrangeRuntime})}
+      : {
+      mode: 'lagrange', lagrangeSpecifier: selection.specifier,
+      configuration: {
+        logging: {level: 'error', prettyPrint: false},
+        node: {id: '550e8400-e29b-41d4-a716-446655440036', restApiPort: config.restPort, wsPort: config.transportPort},
+        admin: {websocketPort: config.adminPort},
+        messageGroup: {replicaCount: 3}, partition: {defaultReplicaCount: 3},
+        storage: {dataDir: config.dataDir}, worker: {maxThreads: 2, minThreads: 2},
+      },
+    }});
+  };
   return openDevelopmentImage(config, {start, stage, cleanupFailure, installLiveAcceptance,
     provenance: {lagrangeVersion: selection.version, lagrangeRevision: selection.revision,
       expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection}});
