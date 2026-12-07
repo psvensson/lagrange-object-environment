@@ -5,7 +5,7 @@ interaction from a JavaScript host style request to GTK application or
 withdrawal. Bead `0k7.5` supplies this bridge. Native viewer composition now uses
 it for static image-catalog selection on startup and explicit Refresh (top.1).
 The [Session Theme lifecycle](session-theme-composition.md) also consumes the
-bridge for live native attempts. Production live viewer wiring remains separate.
+bridge for live native attempts. The viewer selects that composition with `--live`.
 
 The bridge accepts only an already resolved scalar token array or explicit null.
 `ThemeResolver` owns all reads, authorization context, inheritance and following.
@@ -122,11 +122,15 @@ The production viewer installs the separate control as `__viewerStyle` and
 connects these retirement paths. Its retained composition resolves the actual
 image catalog through ordinary remote reads and awaits apply/withdrawal before
 reporting an operation result. Recoverable initial catalog/Project failures keep
-that composition; terminal teardown alone destroys it. It starts no following.
-Browser `SessionThemeLifecycle` still requires a
-synchronous style setter: this asynchronous control cannot be passed to it or
-wrapped to conceal its Promise. Future native adoption must explicitly use
-acknowledgments and coordinate follow retirement with the existing Compositor.
+that composition until terminal teardown. The explicit `--live` mode supplies
+the acknowledged native control to the canonical Session Theme lifecycle. That
+owner stops the current attempt, joins retirement and coordinates destruction
+of the same Compositor used by both panes. Browser compositions continue to
+supply their synchronous style setter.
+
+The live host supplies a private predicate for queued setter refusals minted by
+that exact control. An independent failure with identical error fields remains
+terminal across the host and guest close fence.
 
 ## Primary proofs
 

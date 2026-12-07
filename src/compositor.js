@@ -123,11 +123,14 @@ function createCompositor({rendererAdapter} = {}) {
   let nextViewOrdinal = 0;
   let destroyed = false;
   let destruction = null;
+  const destroyedRefusals = new WeakSet();
   const admittedOperations = new Set();
 
   function requireAlive() {
     if (destroyed) {
-      throw new RendererResourceLostError('the compositor (Session composition) has been destroyed');
+      const error = new RendererResourceLostError('the compositor (Session composition) has been destroyed');
+      destroyedRefusals.add(error);
+      throw error;
     }
   }
 
@@ -242,9 +245,10 @@ function createCompositor({rendererAdapter} = {}) {
         if (hasValidatedSurfaceHandle) {
           try {
             await rendererAdapter.destroySurface(surfaceHandle);
-          } catch {
-            // Preserve the primary failure. Retirement includes this one
-            // compensation attempt; final Session teardown sweeps afterward.
+          } catch (cleanupError) {
+            // A successful GTK call can cross the logical close fence. Losing
+            // its compensating destroySurface is a separate renderer failure.
+            if (destroyedRefusals.has(error)) throw mapAdapterFailure(viewId, cleanupError);
           }
         }
         if (!destroyed) {
@@ -464,6 +468,7 @@ function createCompositor({rendererAdapter} = {}) {
   return Object.freeze({
     openView, resizeView, presentOn, closeView, destroy, durableIntent, viewStatus, viewForSurfaceHandle, liveView, surfaceHandleForView,
     focusView, focusedView, clearFocus, interactWithSurface,
+    refusedByDestruction: error => destroyedRefusals.has(error),
   });
 }
 
