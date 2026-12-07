@@ -58,7 +58,39 @@ the synchronous first-statement bootstrap and its single owner, including contro
 that remove, delay, comment out, quote, or condition the call. CI generates the
 locale explicitly; an unavailable locale is a failure, never a skipped proof.
 
-## Viewer assembly
+## Authenticated live viewing
+
+`view --live` opens an authenticated v2 Session. The viewer obtains its principal
+from the service handshake before constructing a Session. Its remote
+ImageClientAdapter owns one feed. SessionThemeLifecycle, ProjectBrowser and
+EnvironmentShell each acquire a lease before reading their initial state.
+The static viewer uses the v1 protocol when the operator omits this option.
+
+Native viewer composition owns the order of the user operations and status
+updates. It awaits the GTK acknowledgment of the initial Theme, the Project
+presentation, and selected follow readiness before admitting the optional
+`--member` gesture. Refresh stops and joins the Theme attempt and reruns the
+authorized catalog read. It rereads a healthy Project and selection on their
+existing leases. When a follow fails and retires successfully, Refresh can
+acquire its replacement. A stopped Project generation for the same live subject
+reuses its surface. A native style, renderer, independent retirement or terminal
+identity failure ends the Session. Close can interrupt the initial handshake.
+
+Each native attachment acknowledges the actual adapter realization epoch as a
+decimal string. A transient bridge lookup pairs this receipt with the exact
+descriptor and handle, and clears it when detach or destruction begins.
+The window checks a queued gesture before dispatch. The guest checks the epoch
+again when resolving its descriptor-local key and when the shell admits the
+selection. The initial member uses the same checks. Theme-only changes retain
+the realization. A completed Project or inspector replacement mints a fresh epoch.
+
+The guest publishes versioned snapshots of readiness, current location and
+navigation availability through one coalescing status channel. The GTK thread
+keeps pumping during a command and while idle. Only a command completion can
+clear its busy flag. A newer failure takes precedence over an earlier ready
+receipt. Live rereads use the shell's refresh transition and preserve visits.
+
+## Static viewer assembly
 
 `native_viewer/session.js` embeds the existing ImageReadConnection, remote
 ImageClientAdapter, registries, ThemeResolver, ProjectBrowser, ObjectNavigator,

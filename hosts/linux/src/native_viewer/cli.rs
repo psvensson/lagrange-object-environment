@@ -6,7 +6,7 @@ use crate::image_read_transport::{read_credential, ImageReadTransport};
 use gtk4::prelude::*;
 use std::{cell::RefCell, io::Read, path::PathBuf, rc::Rc, time::Duration};
 
-pub const HELP: &str = "Usage: lagrange-host-linux view --endpoint ORIGIN --image ID --project ID --credential-file PATH [--ca-file PATH] [--member KEY]\n\nOpens a read-only Project and inspector. Select members and references to read objects; Back and Forward reread visited objects under current authorization. The location names the completed object. Refresh rereads the Theme, Project and selection. History is transient and limited to 64 ordinary object references; pinned historical references are unsupported. The credential file must be private (mode 600). Remote endpoints require verified HTTPS. Plain HTTP is limited to literal loopback. No cluster is provisioned by this executable.";
+pub const HELP: &str = "Usage: lagrange-host-linux view --endpoint ORIGIN --image ID --project ID --credential-file PATH [--ca-file PATH] [--member KEY] [--live]\n\nOpens a read-only Project and inspector. --live authenticates an observation Session and follows the Theme, Project and selected object. Select members and references to read objects; Back and Forward reread visited objects under current authorization. The location names the completed object. Refresh rereads the Theme, Project and selection. History is transient and limited to 64 ordinary object references; pinned historical references are unsupported. The credential file must be private (mode 600). Remote endpoints require verified HTTPS. Plain HTTP is limited to literal loopback. No cluster is provisioned by this executable.";
 struct Options {
     endpoint: String,
     locator: Locator,
@@ -20,8 +20,14 @@ fn options(args: Vec<String>) -> Result<Options, &'static str> {
     let mut credential = None;
     let mut ca = None;
     let mut member = None;
+    let mut live = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if arg == "--live" {
+            if live { return Err("Duplicate viewer option."); }
+            live = true;
+            continue;
+        }
         let slot = match arg.as_str() {
             "--endpoint" => &mut endpoint,
             "--image" => &mut image,
@@ -43,6 +49,7 @@ fn options(args: Vec<String>) -> Result<Options, &'static str> {
     Ok(Options {
         endpoint: endpoint.ok_or("Missing --endpoint.")?,
         locator: Locator {
+            live,
             image_id: image.ok_or("Missing --image.")?,
             project_id: project.ok_or("Missing --project.")?,
             member_key: member,

@@ -123,11 +123,14 @@ function createCompositor({rendererAdapter} = {}) {
   let nextViewOrdinal = 0;
   let destroyed = false;
   let destruction = null;
+  const destroyedRefusals = new WeakSet();
   const admittedOperations = new Set();
 
   function requireAlive() {
     if (destroyed) {
-      throw new RendererResourceLostError('the compositor (Session composition) has been destroyed');
+      const error = new RendererResourceLostError('the compositor (Session composition) has been destroyed');
+      destroyedRefusals.add(error);
+      throw error;
     }
   }
 
@@ -464,6 +467,7 @@ function createCompositor({rendererAdapter} = {}) {
   return Object.freeze({
     openView, resizeView, presentOn, closeView, destroy, durableIntent, viewStatus, viewForSurfaceHandle, liveView, surfaceHandleForView,
     focusView, focusedView, clearFocus, interactWithSurface,
+    refusedByDestruction: error => destroyedRefusals.has(error),
   });
 }
 

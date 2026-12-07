@@ -159,9 +159,9 @@ late-result suppression and process shutdown. Slice A adds the authenticated
 opening/identity fence, real authorized observation binding, shared-feed bounds,
 cancellation and retained transport custody. Portable tests of these mechanics do
 not establish a live native Session, GTK updates or source-cluster observation.
-Production native composition still chooses the default v1 read-only connection;
-top.4 B/C must compose the canonical Session and semantic leases and provide those
-actual native/source proofs.
+The production viewer uses v1 by default. Its explicit `--live` mode opens
+a v2 Session from the authenticated principal and shares its bounded feed across
+the three semantic consumers. Source-cluster acceptance is a separate proof.
 
 The native binding carries raw status/body data through the same connection.
 It fixes one origin and `/v1/read`, verifies TLS with system trust or an explicit

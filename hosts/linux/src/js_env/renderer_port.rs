@@ -62,7 +62,7 @@ pub(crate) enum HostRequest {
 /// fence).
 pub enum RendererOp {
     CreateSurface { view_descriptor: Value, done: oneshot::Sender<Result<String, String>> },
-    AttachPresentation { handle: String, presentation_descriptor: Value, done: oneshot::Sender<Result<(), String>> },
+    AttachPresentation { handle: String, presentation_descriptor: Value, done: oneshot::Sender<Result<u64, String>> },
     DetachPresentation { handle: String, done: oneshot::Sender<Result<(), String>> },
     Resize { handle: String, width: u32, height: u32, done: oneshot::Sender<Result<(), String>> },
     DestroySurface { handle: String, done: oneshot::Sender<Result<(), String>> },
@@ -159,7 +159,9 @@ impl RendererPortHost {
                 let _ = done.send(self.adapter.create_surface(&view_descriptor));
             }
             RendererOp::AttachPresentation { handle, presentation_descriptor, done } => {
-                let _ = done.send(self.adapter.attach_presentation(&handle, &presentation_descriptor));
+                let result = self.adapter.attach_presentation(&handle, &presentation_descriptor)
+                    .and_then(|_| self.adapter.attached_epoch(&handle));
+                let _ = done.send(result);
             }
             RendererOp::DetachPresentation { handle, done } => {
                 let _ = done.send(self.adapter.detach_presentation(&handle));
@@ -200,6 +202,9 @@ impl RendererPortTx {
         self.op(|done| RendererOp::CreateSurface { view_descriptor, done }).await
     }
     pub async fn attach_presentation(&self, handle: String, presentation_descriptor: Value) -> Result<(), String> {
+        self.attach_with_epoch(handle, presentation_descriptor).await.map(|_| ())
+    }
+    async fn attach_with_epoch(&self, handle: String, presentation_descriptor: Value) -> Result<u64, String> {
         self.op(|done| RendererOp::AttachPresentation { handle, presentation_descriptor, done }).await
     }
     pub async fn detach_presentation(&self, handle: String) -> Result<(), String> {
@@ -270,6 +275,11 @@ fn json_err(op: &'static str, what: &'static str) -> impl Fn(serde_json::Error) 
 /// Must be called from within a `JsEnvActor::with_context` closure (JS-owner
 /// thread under the runtime lock); it only REGISTERS the host fns.
 pub fn install_renderer_adapter(ctx: &rquickjs::Ctx, tx: RendererPortTx, name: &str) -> rquickjs::Result<()> {
+    install_renderer_with_realizations(ctx, tx, name, None)
+}
+
+pub fn install_renderer_with_realizations(ctx: &rquickjs::Ctx, tx: RendererPortTx, name: &str,
+    realization_query: Option<&str>) -> rquickjs::Result<()> {
     use rquickjs::prelude::Async;
     use rquickjs::Function;
 
@@ -301,7 +311,7 @@ pub fn install_renderer_adapter(ctx: &rquickjs::Ctx, tx: RendererPortTx, name: &
                 async move {
                     let presentation_descriptor: Value = serde_json::from_str(&presentation_descriptor_json)
                         .map_err(json_err("attachPresentation", "presentationDescriptor JSON"))?;
-                    tx.attach_presentation(handle, presentation_descriptor).await.map_err(op_err("attachPresentation"))
+                    tx.attach_with_epoch(handle, presentation_descriptor).await.map(|epoch| epoch.to_string()).map_err(op_err("attachPresentation"))
                 }
             }),
         )?;
@@ -379,20 +389,38 @@ pub fn install_renderer_adapter(ctx: &rquickjs::Ctx, tx: RendererPortTx, name: &
 
     // (b) The JS wrapper object the Compositor consumes: plain-object args in,
     // stringify guest-side, delegate to the low-level host fns.
-    let wrapper_src = format!(
-        r#"(() => {{
-  const S = JSON.stringify;
-  return {{
-    createSurface: (viewDescriptor) => globalThis.__jsenv_renderer_createSurface(S(viewDescriptor)),
-    attachPresentation: (handle, presentationDescriptor) => globalThis.__jsenv_renderer_attachPresentation(handle, S(presentationDescriptor)),
-    detachPresentation: (handle) => globalThis.__jsenv_renderer_detachPresentation(handle),
-    resize: (handle, size) => globalThis.__jsenv_renderer_resize(handle, S(size)),
-    destroySurface: (handle) => globalThis.__jsenv_renderer_destroySurface(handle),
-    destroyAll: () => globalThis.__jsenv_renderer_destroyAll(),
-  }};
-}})()"#
-    );
-    let adapter: rquickjs::Object = ctx.eval(wrapper_src.as_str())?;
-    ctx.globals().set(name, adapter)?;
+    let factory: Function = ctx.eval(r#"(trackRealizations => {
+      const stringify = JSON.stringify;
+      const create = __jsenv_renderer_createSurface, attach = __jsenv_renderer_attachPresentation;
+      const detach = __jsenv_renderer_detachPresentation, resize = __jsenv_renderer_resize;
+      const destroy = __jsenv_renderer_destroySurface, destroyAll = __jsenv_renderer_destroyAll;
+      const receipts = trackRealizations ? new Map() : null;
+      const adapter = {
+        createSurface: descriptor => create(stringify(descriptor)),
+        async attachPresentation(handle, descriptor) {
+          if (!receipts) { await attach(handle, stringify(descriptor)); return; }
+          const receipt = {descriptor, epoch: null};
+          receipts.set(handle, receipt);
+          try { receipt.epoch = await attach(handle, stringify(descriptor)); }
+          catch (error) {
+            if (receipts.get(handle) === receipt) receipts.delete(handle);
+            throw error;
+          }
+        },
+        detachPresentation(handle) { receipts?.delete(handle); return detach(handle); },
+        resize: (handle, size) => resize(handle, stringify(size)),
+        destroySurface(handle) { receipts?.delete(handle); return destroy(handle); },
+        destroyAll() { receipts?.clear(); return destroyAll(); },
+      };
+      return {adapter, epochFor(handle, descriptor) {
+        const receipt = receipts.get(handle);
+        return receipt && receipt.descriptor === descriptor ? receipt.epoch : null;
+      }};
+    })"#)?;
+    let binding: rquickjs::Object = factory.call((realization_query.is_some(),))?;
+    ctx.globals().set(name, binding.get::<_, rquickjs::Object>("adapter")?)?;
+    if let Some(query) = realization_query {
+        ctx.globals().set(query, binding.get::<_, rquickjs::Function>("epochFor")?)?;
+    }
     Ok(())
 }
