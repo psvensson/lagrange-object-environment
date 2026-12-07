@@ -1,11 +1,21 @@
 // The read-service protocol carries semantic results, never authority.
 const IMAGE_READ_PROTOCOL = 'environment-image-read/v1';
 const IMAGE_SESSION_PROTOCOL = 'environment-image-read/v2';
+const IMAGE_EDIT_PROTOCOL = 'environment-image-read/v3';
+const MAX_REQUEST_BYTES = 16 * 1024;
+const operationArgs = Object.freeze({
+  project: ['imageId', 'projectId'],
+  object: ['imageId', 'objectId'],
+  session: ['imageId'],
+  observe: ['imageId', 'afterCursor'],
+  'edit-text-slot': ['imageId', 'objectId', 'slot', 'text', 'versionToken'],
+});
 const safeErrors = new WeakMap();
 const failures = Object.freeze({
   BAD_REQUEST: [400, 'ImageReadProtocolError', 'Invalid image read request.'],
   AUTHENTICATION: [401, 'ImageAuthenticationError', 'Authentication failed.'],
   DENIED: [403, 'AuthorityError', 'Not authorized to read this subject.'],
+  CONFLICT: [409, 'ObjectMutationConflictError', 'The displayed object has changed.'],
   NOT_FOUND: [404, 'ObjectReadNotFoundError', 'Object not found.'],
   FAILED: [502, 'ImageReadServiceError', 'Image read failed.'],
   BUSY: [503, 'ImageReadBusyError', 'Image read service is busy.'],
@@ -29,14 +39,16 @@ function imageReadFailure(code) {
 function imageReadFailureCode(error) { return safeErrors.get(error) ?? null; }
 
 function assertProtocol(protocol) {
-  if (protocol !== IMAGE_READ_PROTOCOL && protocol !== IMAGE_SESSION_PROTOCOL) {
+  if (protocol !== IMAGE_READ_PROTOCOL && protocol !== IMAGE_SESSION_PROTOCOL && protocol !== IMAGE_EDIT_PROTOCOL) {
     throw new TypeError('Unknown image read protocol');
   }
 }
 
 function imageReadErrorResponse(code, protocol = IMAGE_READ_PROTOCOL) {
   assertProtocol(protocol);
-  if (!Object.hasOwn(failures, code)) throw new TypeError('Unknown image read failure');
+  if (!Object.hasOwn(failures, code) || (code === 'CONFLICT' && protocol !== IMAGE_EDIT_PROTOCOL)) {
+    throw new TypeError('Unknown image read failure');
+  }
   return {status: failures[code][0], body: {protocol, ok: false, error: code}};
 }
 
@@ -46,58 +58,75 @@ function exactKeys(value, names) {
     && names.every((name) => Object.hasOwn(value, name));
 }
 
+function validPrincipal(principal) {
+  return typeof principal === 'string' && principal.length > 0 && principal.length <= 1024
+    && new TextEncoder().encode(principal).byteLength <= 1024;
+}
+
 function validateImageReadPrincipal(principal) {
-  if (typeof principal !== 'string' || principal.length === 0
-      || principal.length > 1024 || new TextEncoder().encode(principal).byteLength > 1024) {
-    throw imageReadFailure('INVALID_RESPONSE');
-  }
+  if (!validPrincipal(principal)) throw imageReadFailure('INVALID_RESPONSE');
   return principal;
 }
 
-function parseImageReadRequest(value, imageId, {authenticatedSession = false} = {}) {
-  const session = authenticatedSession && value?.protocol === IMAGE_SESSION_PROTOCOL;
-  const identity = value?.operation === 'project' ? 'projectId'
-    : value?.operation === 'object' ? 'objectId'
-      : session && value?.operation === 'observe' ? 'afterCursor' : null;
-  const opening = session && value?.operation === 'session';
-  if ((!identity && !opening)
-      || !exactKeys(value, ['protocol', 'operation', 'imageId', ...(identity ? [identity] : [])])
-      || (!session && value.protocol !== IMAGE_READ_PROTOCOL)
-      || typeof value.imageId !== 'string' || value.imageId.length === 0
-      || (identity && (typeof value[identity] !== 'string'
-        || (identity !== 'afterCursor' && value[identity].length === 0)))
-      || (imageId !== undefined && value.imageId !== imageId)) {
-    throw imageReadFailure('BAD_REQUEST');
-  }
+function parseImageReadRequest(value, imageId, {authenticatedSession = false, textSlotEditing = false} = {}) {
+  const {protocol, operation} = value ?? {};
+  const v3 = authenticatedSession && textSlotEditing && protocol === IMAGE_EDIT_PROTOCOL;
+  const session = v3 || (authenticatedSession && protocol === IMAGE_SESSION_PROTOCOL);
+  if (typeof operation !== 'string' || !Object.hasOwn(operationArgs, operation)
+      || (!session && (protocol !== IMAGE_READ_PROTOCOL || !['object', 'project'].includes(operation)))
+      || (!v3 && operation === 'edit-text-slot')) throw imageReadFailure('BAD_REQUEST');
+  const editing = operation === 'edit-text-slot';
+  const fields = operationArgs[operation];
+  if (!exactKeys(value, ['protocol', 'operation', ...fields, ...(editing ? ['expectedPrincipal'] : [])])
+      || fields.some((field) => typeof value[field] !== 'string'
+        || (value[field].length === 0 && field !== 'afterCursor' && field !== 'text'))
+      || (editing && !validPrincipal(value.expectedPrincipal))
+      || (imageId !== undefined && value.imageId !== imageId)) throw imageReadFailure('BAD_REQUEST');
   return Object.freeze({...value});
 }
 
 function imageReadSuccess(result, {protocol = IMAGE_READ_PROTOCOL, principal} = {}) {
   assertProtocol(protocol);
   return {status: 200, body: {protocol, ok: true,
-    ...(protocol === IMAGE_SESSION_PROTOCOL ? {principal: validateImageReadPrincipal(principal)} : {}), result}};
+    ...(protocol !== IMAGE_READ_PROTOCOL ? {principal: validateImageReadPrincipal(principal)} : {}), result}};
 }
 
-function parseImageReadResponse(response, protocol) {
+function parseImageReadResponse(response, protocol, operation) {
   if (typeof response?.body !== 'string' || response.body.length > 4 * 1024 * 1024
-      || (protocol === IMAGE_SESSION_PROTOCOL
+      || (protocol !== IMAGE_READ_PROTOCOL
         && new TextEncoder().encode(response.body).byteLength > 4 * 1024 * 1024)) {
     throw imageReadFailure('INVALID_RESPONSE');
   }
   let body;
   try { body = JSON.parse(response.body); } catch { throw imageReadFailure('INVALID_RESPONSE'); }
   if (body?.protocol !== protocol) throw imageReadFailure('INVALID_RESPONSE');
-  const names = ['protocol', 'ok', ...(protocol === IMAGE_SESSION_PROTOCOL ? ['principal'] : []), 'result'];
+  const names = ['protocol', 'ok', ...(protocol !== IMAGE_READ_PROTOCOL ? ['principal'] : []), 'result'];
   if (body.ok === true && response.status === 200 && exactKeys(body, names)) {
-    if (protocol === IMAGE_SESSION_PROTOCOL) validateImageReadPrincipal(body.principal);
+    if (protocol !== IMAGE_READ_PROTOCOL) validateImageReadPrincipal(body.principal);
     return body;
   }
   if (body.ok === false && exactKeys(body, ['protocol', 'ok', 'error'])
       && typeof body.error === 'string' && Object.hasOwn(failures, body.error)
+      && (body.error !== 'CONFLICT' || (protocol === IMAGE_EDIT_PROTOCOL && operation === 'edit-text-slot'))
       && failures[body.error][0] === response.status) {
     throw imageReadFailure(body.error);
   }
   throw imageReadFailure('INVALID_RESPONSE');
+}
+
+function hasEditableText(record, slot) {
+  return typeof slot === 'string' && slot.length > 0 && Object.hasOwn(record.slots, slot)
+    && record.slots[slot]?.kind === 'text' && typeof record.slots[slot].value === 'string';
+}
+
+function editObjectResult(result) {
+  if (!exactKeys(result, ['record', 'editableSlot'])) throw imageReadFailure('INVALID_RESPONSE');
+  const {record, editableSlot} = result;
+  if (!exactKeys(record, ['slots', 'indexed', 'versionToken'])
+      || !record.slots || typeof record.slots !== 'object' || Array.isArray(record.slots)
+      || !Array.isArray(record.indexed) || typeof record.versionToken !== 'string' || !record.versionToken
+      || (editableSlot !== null && !hasEditableText(record, editableSlot))) throw imageReadFailure('INVALID_RESPONSE');
+  return Object.freeze({record, editableSlot});
 }
 
 function observationResult(result) {
@@ -119,16 +148,20 @@ function positiveInteger(value, name) {
   return value;
 }
 
-function createImageReadConnection({request, authenticatedSession = false, imageId,
+function createImageReadConnection({request, authenticatedSession = false, textSlotEditing = false, imageId,
   timeoutMs = 10_000, maxPending = 16} = {}) {
   if (typeof request !== 'function') throw new TypeError('Image read connection requires a transport');
   if (typeof authenticatedSession !== 'boolean'
       || (authenticatedSession && (typeof imageId !== 'string' || imageId.length === 0))) {
     throw new TypeError('Authenticated image read connection requires a bound image');
   }
+  if (typeof textSlotEditing !== 'boolean' || (textSlotEditing && !authenticatedSession)) {
+    throw new TypeError('Text-slot editing requires an authenticated image connection');
+  }
   positiveInteger(timeoutMs, 'timeoutMs');
   positiveInteger(maxPending, 'maxPending');
-  const protocol = authenticatedSession ? IMAGE_SESSION_PROTOCOL : IMAGE_READ_PROTOCOL;
+  const protocol = textSlotEditing ? IMAGE_EDIT_PROTOCOL
+    : authenticatedSession ? IMAGE_SESSION_PROTOCOL : IMAGE_READ_PROTOCOL;
   const lifetime = new AbortController();
   const pending = new Set();
   let closingError = null;
@@ -148,12 +181,14 @@ function createImageReadConnection({request, authenticatedSession = false, image
   async function read(operation, args, signal) {
     if (closingError) throw closingError;
     if (pending.size >= maxPending || (operation === 'observe' && observing)) throw imageReadFailure('BUSY');
-    const identity = operation === 'project' ? 'projectId' : operation === 'object' ? 'objectId'
-      : operation === 'observe' ? 'afterCursor' : null;
-    if (!exactKeys(args, ['imageId', ...(identity ? [identity] : [])])) throw imageReadFailure('BAD_REQUEST');
-    const envelope = parseImageReadRequest({...args, protocol, operation},
-      authenticatedSession ? imageId : undefined, {authenticatedSession});
+    if (!exactKeys(args, operationArgs[operation])) throw imageReadFailure('BAD_REQUEST');
     if (authenticatedSession && operation !== 'session' && !sessionResult) throw imageReadFailure('BAD_REQUEST');
+    const editing = operation === 'edit-text-slot';
+    const envelope = parseImageReadRequest({...args, protocol, operation, ...(editing ? {expectedPrincipal: principal} : {})},
+      authenticatedSession ? imageId : undefined, {authenticatedSession, textSlotEditing});
+    if (textSlotEditing && new TextEncoder().encode(JSON.stringify(envelope)).byteLength > MAX_REQUEST_BYTES) {
+      throw imageReadFailure('BAD_REQUEST');
+    }
     if (signal !== undefined && (!signal || typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function'
         || typeof signal.removeEventListener !== 'function')) throw new TypeError('Invalid observation signal');
     if (signal?.aborted) throw imageReadFailure('CLOSED');
@@ -183,12 +218,13 @@ function createImageReadConnection({request, authenticatedSession = false, image
       const response = await Promise.race([transport, interrupted]);
       if (controller.signal.aborted) throw controller.signal.reason;
       if (closingError) throw closingError;
-      const body = parseImageReadResponse(response, protocol);
+      const body = parseImageReadResponse(response, protocol, operation);
       if (authenticatedSession) {
-        if (operation === 'session' && body.result !== null) throw imageReadFailure('INVALID_RESPONSE');
+        if ((operation === 'session' || editing) && body.result !== null) throw imageReadFailure('INVALID_RESPONSE');
         if (principal !== null && body.principal !== principal) throw imageReadFailure('INVALID_RESPONSE');
         principal = body.principal;
       }
+      if (textSlotEditing && operation === 'object') return editObjectResult(body.result);
       return operation === 'observe' ? observationResult(body.result) : body.result;
     } catch (error) {
       if (closingError) throw closingError;
@@ -222,6 +258,8 @@ function createImageReadConnection({request, authenticatedSession = false, image
   return Object.freeze({
     ...(authenticatedSession ? {authenticatedSession: true, imageId, signal: lifetime.signal,
       openSession, observePull: (args, {signal} = {}) => read('observe', args, signal)} : {}),
+    ...(textSlotEditing ? {textSlotEditing: true,
+      editTextSlot: (args) => read('edit-text-slot', args)} : {}),
     readProject: (args) => read('project', args),
     readObject: (args) => read('object', args),
     close() { fence(imageReadFailure('CLOSED')); },
@@ -230,6 +268,7 @@ function createImageReadConnection({request, authenticatedSession = false, image
 }
 
 export {
-  IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL, createImageReadConnection, imageReadFailure, imageReadFailureCode,
+  hasEditableText,
+  IMAGE_READ_PROTOCOL, IMAGE_SESSION_PROTOCOL, IMAGE_EDIT_PROTOCOL, MAX_REQUEST_BYTES, createImageReadConnection, imageReadFailure, imageReadFailureCode,
   imageReadErrorResponse, imageReadSuccess, parseImageReadRequest, positiveInteger, validateImageReadPrincipal,
 };
