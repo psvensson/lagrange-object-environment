@@ -49,9 +49,13 @@ async function reservePorts() {
   }
 }
 
-export function nativeDemoViewerArgs({endpoint, credentialFile, application, live}) {
+export function nativeDemoViewerArgs({endpoint, credentialFile, editorCredentialFile, application, live}) {
+  assertDemoModes({application, live});
+  const editing = application === 'yaxo';
+  if (editing && !editorCredentialFile) throw new TypeError('The YAXO editor requires its private credential file');
   return ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT, '--credential-file',
-    credentialFile, '--member', application === 'yaxo' ? 'application/text' : 'root', ...(live ? ['--live'] : [])];
+    editing ? editorCredentialFile : credentialFile, '--member', editing ? 'application/text' : 'root',
+    ...(editing || live ? ['--live'] : []), ...(editing ? ['--edit-text'] : [])];
 }
 
 function defaultNativeClient({onFailure, nativeBinary, runDirectory, ...viewer}) {

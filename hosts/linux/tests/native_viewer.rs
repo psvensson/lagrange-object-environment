@@ -264,6 +264,7 @@ fn read(stream: &mut TcpStream) -> Option<Value> {
 fn locator() -> Locator {
     Locator {
         live: false,
+        edit_text: false,
         image_id: "i".into(),
         project_id: "p".into(),
         member_key: None,

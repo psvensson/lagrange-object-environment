@@ -1,11 +1,33 @@
 # Native Project viewer
 
-`lagrange-host-linux view` is the on-screen read-only assembly. Its default
+`lagrange-host-linux view` opens the on-screen Project and inspector. The binary’s default
 command remains the GLB offscreen driver; there is exactly one binary target.
 The viewer connects to the authorized application read service from ADR 0017.
 The service deployment attaches to Images and owns authentication/grants; the
 native host never selects a Block, issues authority, provisions data or spawns a
 Node bridge.
+
+The authenticated text mode edits one declared field through the same shell and
+CommandRouter as other inspectors. Open a writer against an existing v3 service
+that admits the parsed application, then open a separately credentialed live
+reader. Supply the actual service origin, image ID, Project ID and private
+credential-file paths.
+
+```sh
+lagrange-host-linux view --live --edit-text --endpoint "$ENDPOINT" \
+  --image "$IMAGE" --project "$PROJECT" --member application/text --credential-file "$EDITOR_FILE"
+lagrange-host-linux view --live --endpoint "$ENDPOINT" \
+  --image "$IMAGE" --project "$PROJECT" --member application/text --credential-file "$READER_FILE"
+```
+
+Press Enter in the native field to submit its displayed version. The writer
+rereads the authoritative value on success or conflict. The reader observes
+commits without Refresh. The last edit receipt stays visible through passive reads
+that still disclose the same subject, slot and text. A new visit, explicit Refresh
+or a different disclosure withdraws that feedback. A lost response leaves the outcome unknown. Return to
+the edited object and click Refresh for a fresh authorized read before choosing
+whether to submit another edit. Navigation and passive updates keep the write
+blocked.
 
 ## Process locale and diagnosis
 
