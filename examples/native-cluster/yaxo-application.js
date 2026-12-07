@@ -16,13 +16,17 @@ export function verifyYaxoSource(manifest = manifestBytes, scope = scopeBytes) {
   assert.equal(digest(scope), provenance.output.scopeSha256, 'exact M4 import scope');
 }
 
-export async function installYaxoApplication({api, runtime, imageId, editing,
-  stage = (_name, run) => run(), sourceManifest = manifestBytes, sourceScope = scopeBytes}) {
+export function admitYaxoApplication({runtime, sourceManifest = manifestBytes, sourceScope = scopeBytes}) {
   verifyYaxoSource(sourceManifest, sourceScope);
+  assert.deepEqual(runtime.toolchainProviders.list(), [], 'YAXO requires an image without external toolchains');
+  assert.deepEqual(runtime.foreignRuntimeProviders.list(), [], 'YAXO requires an image without foreign runtimes');
   const manifest = JSON.parse(sourceManifest);
   const scope = JSON.parse(sourceScope);
-  assert.deepEqual(runtime.toolchainProviders.list(), []);
-  assert.deepEqual(runtime.foreignRuntimeProviders.list(), []);
+  return options => installYaxoApplication({...options, runtime, manifest, scope});
+}
+
+async function installYaxoApplication({api, runtime, imageId, editing, manifest, scope,
+  stage = (_name, run) => run()}) {
   await stage('standard image', () => api.installSymmetricSmalltalkStandardImage({
     images: runtime.images, compilation: runtime.compilation, imageId, lane: 'wasm',
   }));
@@ -32,6 +36,7 @@ export async function installYaxoApplication({api, runtime, imageId, editing,
   }));
   const classRef = (name) => imported.classes.find(
     ({identity}) => identity === 'cuis-class/YAXO/' + name).classRef;
+  let mutationBlock = null;
   if (editing) {
     const setter = manifest.methods.find(({identity}) =>
       identity === 'cuis-method/YAXO/XMLStringNode/instance/string:');
@@ -45,10 +50,11 @@ export async function installYaxoApplication({api, runtime, imageId, editing,
       parameters: ['string', 'string', 'text-edit'], result: 'string',
       types: {'text-edit': {kind: 'record', fields: [{name: 'content', type: 'string'}]}},
     });
-    await api.installImageMutationBinding({images: runtime.images, imageId,
+    const installed = await api.installImageMutationBinding({images: runtime.images, imageId,
       callableInterface: api.objectRef(imageId, YAXO_MUTATION_BLOCK + '-interface'),
       fields: [{name: 'content', slot: bindings.string}],
       bindingId: YAXO_MUTATION_BLOCK + '-binding', blockId: YAXO_MUTATION_BLOCK});
+    mutationBlock = api.objectRef(imageId, installed.block.id);
   }
   const send = async (receiver, selector, args = []) =>
     runtime.executor.execute(await runtime.invocations.sendMessage({
@@ -69,5 +75,5 @@ export async function installYaxoApplication({api, runtime, imageId, editing,
   }
   assert.deepEqual(await send(text, 'string'), api.textValue('Tove'));
   assert.deepEqual(await send(root, 'attributeAt:', [api.textValue('lang')]), api.textValue('en'));
-  return {document, documentElements, root, elements, child, contents, text};
+  return {objects: {document, documentElements, root, elements, child, contents, text}, mutationBlock};
 }

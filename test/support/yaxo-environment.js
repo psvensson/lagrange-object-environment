@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  installYaxoApplication, manifestBytes, verifyYaxoSource as verifySource, YAXO_MUTATION_BLOCK as MUTATION,
+  admitYaxoApplication, manifestBytes, verifyYaxoSource as verifySource, YAXO_MUTATION_BLOCK as MUTATION,
 } from '../../examples/native-cluster/yaxo-application.js';
 import {createImageClientAdapter} from '../../src/image-client-adapter.js';
 import {createCompositor} from '../../src/compositor.js';
@@ -41,16 +41,17 @@ async function stage(name, work) {
 
 
 async function prepare(runtime, {editing = false} = {}) {
-  verifySource();
+  const install = admitYaxoApplication({runtime});
   await runtime.images.createImage({id: IMAGE});
-  const application = await installYaxoApplication({api, runtime, imageId: IMAGE, editing, stage});
+  const {objects, mutationBlock} = await install({api, imageId: IMAGE, editing, stage});
+  assert.deepEqual(mutationBlock, editing ? api.objectRef(IMAGE, MUTATION) : null);
   await api.createProject({images: runtime.images, imageId: IMAGE, projectId: PROJECT, name: 'YAXO'});
   await api.addProjectMember({
     images: runtime.images, imageId: IMAGE, projectId: PROJECT,
-    key: MEMBER, role: 'application-root', target: application.document,
+    key: MEMBER, role: 'application-root', target: objects.document,
   });
 
-  return application;
+  return objects;
 }
 
 async function openEnvironment(runtime, {
