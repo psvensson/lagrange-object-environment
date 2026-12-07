@@ -353,11 +353,13 @@ test('the interactive live flag uses the read-only credential and the same execu
   assert.deepEqual(nativeDemoViewerArgs({...viewer, ...parseDemoArguments([...args, '--live'])}), [...normal, '--live']);
   const yaxoOptions = parseDemoArguments([...args, '--application', 'yaxo']);
   assert.deepEqual(nativeDemoViewerArgs({...viewer, ...yaxoOptions, editorCredentialFile: '/private/editor'}),
-    [...normal.slice(0, -1), 'application/text']);
+    [...normal.slice(0, -3), '/private/editor', '--member', 'application/text', '--live', '--edit-text']);
+  assert.throws(() => nativeDemoViewerArgs({...viewer, ...yaxoOptions}), /private credential file/);
 
   const mixed = [...args, '--application', 'yaxo', '--live'];
   const expected = /Choose either --live or --application yaxo/;
   assert.throws(() => parseDemoArguments(mixed), expected);
+  assert.throws(() => nativeDemoViewerArgs({...viewer, ...yaxoOptions, live: true}), expected);
   const {main: runSource} = await import('./native-cluster/run-source.js');
   await assert.rejects(runSource(['/missing/action', ...mixed]), expected);
   const {runNativeDemoSession} = await import('../examples/native-cluster/launch.js');

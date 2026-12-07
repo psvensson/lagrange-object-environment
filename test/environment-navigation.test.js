@@ -793,6 +793,123 @@ test('navigation: stopping a follow during a held read prevents its late present
   assert.equal(h.dispatches.at(-1).context.versionToken, null, 'a cancelled read cannot leave its prior token eligible');
 });
 
+test('selected follow preserves the realized inspector only for an exact authorized passive echo', bounded, async t => {
+  let writable = ['title', 'other'], invalid = false;
+  const h = harness(t, {async navigate(navigator, ...args) {
+    const result = await navigator.navigate(...args);
+    if (invalid) {
+      const first = result.presentations[0];
+      return {...result, writableSlots: writable, presentations: [{...first, context: {...first.context, lost: undefined}}]};
+    }
+    return {...result, writableSlots: writable};
+  }});
+  const target = h.put(ref('a'), 'Winner', 'winner-token');
+  await h.shell.openWorkspace(target);
+  await h.shell.selectObject(target);
+  const changes = feed(), authority = {principal: 'follow'};
+  let update = h.gate();
+  const follow = h.follow({authority, readBlockId: 'live', openObservation: changes.openObservation,
+    onUpdate: descriptor => update.resolve(descriptor)});
+  const beforeStart = h.descriptor();
+  await follow.ready;
+  assert.notEqual(h.descriptor(), beforeStart, 'startup establishes its own read and realization');
+  const readStarted = h.gate(), release = h.gate();
+  const original = h.descriptor();
+  let slots = {title: {kind: 'text', value: 'Winner'}, other: {kind: 'text', value: 'Other'}};
+  let token = 'winner-token', denied = false;
+  h.readWith(async request => {
+    assert.equal(request.authority, authority);
+    assert.equal(request.blockId, 'live');
+    readStarted.resolve();
+    await release.promise;
+    return h.normalRead(request);
+  });
+  const calls = h.fake.calls().length;
+  changes.push({objectId: 'a'});
+  await readStarted.promise;
+  assert.equal(h.descriptor(), original);
+  release.resolve();
+  assert.equal(await update.promise, original, 'the authorized echo keeps the published descriptor and ordinal');
+  assert.equal(h.fake.calls().length, calls, 'no renderer attach or replacement is issued');
+  await h.edit();
+  assert.equal(h.dispatches.at(-1).context.versionToken, 'winner-token');
+
+  h.readWith(request => {
+    if (denied) throw Object.assign(new Error('read denied'), {name:'AuthorityError'});
+    return {...h.normalRead(request), slots, versionToken: token};
+  });
+  async function replacement(reason) {
+    const previous = h.descriptor();
+    update = h.gate();
+    changes.push({objectId: 'a'});
+    const next = await update.promise;
+    assert.notEqual(next, previous, reason);
+    assert.equal(next, h.descriptor());
+  }
+  await replacement('new visible field with the same version');
+  h.descriptor().parameters.lost = undefined;
+  await replacement('invalid data added to the old descriptor cannot be hidden by JSON omission');
+  slots.title.value = 'Changed nested value';
+  await replacement('shared provider input mutated after the previous renderer admission');
+  slots = {other: slots.other, title: slots.title};
+  await replacement('field order controls renderer edit ordinals');
+  writable = ['other'];
+  await replacement('writable disclosure changed');
+  token = 'advanced-token';
+  await replacement('same visible data with an advanced token');
+  token = null;
+  await replacement('the next read has no paired token');
+  await replacement('two missing tokens cannot establish identity');
+  denied = true;
+  await replacement('disclosure withdrawn');
+  assert.equal(h.descriptor().kind, 'unauthorized-reference');
+  assert.equal(h.shell._inspectorToken().token, null);
+  denied = false; token = 'advanced-token';
+  await replacement('authorization restored');
+  const priorRefresh = h.descriptor();
+  assert.notEqual(await h.shell.inspectSelected(), priorRefresh, 'explicit Refresh rebinds even the same data');
+  h.selectionModel.select(ref('other'));
+  await h.edit();
+  assert.equal(h.shell._inspectorToken().token, null, 'observed selection mismatch fenced the old pairing');
+  h.selectionModel.select(target);
+  await replacement('restoring selection cannot reuse a previously unpaired identical receipt');
+  invalid = true;
+  changes.push({objectId: 'a'});
+  await assert.rejects(follow.done, /data-representable/);
+});
+
+for (const phase of ['initial workspace', 'selected read']) {
+  test(`an admitted ${phase} retains the value actually rendered when provider data changes during attach`, bounded, async t => {
+    const h = harness(t);
+    const target = h.put(ref('text'));
+    const field = {kind: 'text', value: 'A'};
+    h.readWith(() => ({slots: {title: field}, indexed: [], versionToken: 'same'}));
+    if (phase === 'selected read') await h.shell.openWorkspace(target);
+    const events = feed(), update = h.gate(), entered = h.gate(), release = h.gate();
+    const follow = h.follow({openObservation: events.openObservation, onUpdate: update.resolve});
+    await follow.ready;
+    let rendered;
+    h.attachWith(async (_handle, descriptor) => {
+      if (descriptor.kind === (phase === 'initial workspace' ? 'navigator' : 'inspector')) {
+        entered.resolve();
+        await release.promise;
+      }
+      if (descriptor.kind === 'inspector') rendered = descriptor.parameters.fields.title.value;
+    });
+    h.selectionModel.select(target);
+    const presenting = phase === 'initial workspace' ? h.shell.openWorkspace(target) : h.shell.selectObject(target);
+    await entered.promise;
+    field.value = 'B';
+    release.resolve();
+    await presenting;
+    field.value = 'A';
+    const current = h.descriptor();
+    assert.equal(rendered, 'A', 'the renderer already consumed the authorized snapshot before the echo');
+    events.push({objectId: 'text'});
+    assert.equal(await update.promise, current);
+  });
+}
+
 test('selected follow anchors before its startup reread and replays a concurrent matching change on the same visit', bounded, async t => {
   const h = harness(t);
   const a = h.put(ref('a'), 'before', 'v1');
@@ -957,7 +1074,10 @@ test('selected follow retirement joins an admitted renderer or update callback, 
     await follow.ready;
     await h.shell.openWorkspace(a);
     await h.shell.selectObject(a);
-    if (stage === 'renderer') h.attachWith(held);
+    if (stage === 'renderer') {
+      h.put(a, 'changed before replacement', 'next-version');
+      h.attachWith(held);
+    }
     changes.push({objectId: 'a'});
     await entered.promise;
     let finished = false;

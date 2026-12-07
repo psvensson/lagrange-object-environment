@@ -3,7 +3,7 @@ import {createImageReadConnection} from '../../src/image-read-connection.js';
 import {IMAGE, PROJECT} from '../../examples/native-cluster/deployment.js';
 import {assertYaxoTextDelta} from './yaxo-edit-snapshot.js';
 
-function connect(endpoint, token, lifetime) {
+export function connectYaxo(endpoint, token, lifetime) {
   return createImageReadConnection({imageId: IMAGE, authenticatedSession: true, textSlotEditing: true,
     async request(envelope, {signal}) {
       const response = await fetch(new URL('/v1/read', endpoint), {method: 'POST', redirect: 'error',
@@ -34,7 +34,7 @@ async function findText(reader, root) {
 }
 
 export async function proveYaxoNetworkEdit({endpoint, observerToken, editorToken, before, readAfter, signal}) {
-  const reader = connect(endpoint, observerToken, signal), writer = connect(endpoint, editorToken, signal);
+  const reader = connectYaxo(endpoint, observerToken, signal), writer = connectYaxo(endpoint, editorToken, signal);
   try {
     assert.deepEqual(await reader.openSession(), {principal: 'development-operator'});
     assert.deepEqual(await writer.openSession(), {principal: 'development-editor'});

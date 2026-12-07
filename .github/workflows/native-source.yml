@@ -13,11 +13,13 @@ jobs:
       matrix:
         include:
           - job: native-source-development
+            action: native_cluster
             arguments: ''
             stepMinutes: 18
             jobMinutes: 30
             artifact: native-source-evidence
           - job: native-source-yaxo-edit
+            action: native_yaxo_edit
             arguments: '--application yaxo'
             stepMinutes: 48
             jobMinutes: 55
@@ -72,16 +74,11 @@ jobs:
       - name: Compile native artifacts before starting source processes
         working-directory: lagrange-object-environment
         run: |
+          set -o pipefail
           cargo build --manifest-path hosts/linux/Cargo.toml --locked --bin lagrange-host-linux
           cargo test --manifest-path hosts/linux/Cargo.toml --locked \
-            --test native_cluster --no-run --message-format=json > /tmp/native-source-build.jsonl
-          node --input-type=module -e '
-            import {readFileSync, writeFileSync} from "node:fs";
-            const rows = readFileSync("/tmp/native-source-build.jsonl", "utf8").trim().split("\n").map(JSON.parse);
-            const binaries = rows.filter(r => r.reason === "compiler-artifact" && r.target.name === "native_cluster" && r.executable);
-            if (binaries.length !== 1) throw new Error("missing native action test");
-            writeFileSync("/tmp/native-source-test-path", binaries[0].executable);
-          '
+            --test "${{ matrix.action }}" --no-run --message-format=json | \
+            node test/native-cluster/test-executable.js "${{ matrix.action }}" > /tmp/native-source-test-path
       - name: Native source executable and GTK acceptance
         timeout-minutes: ${{ matrix.stepMinutes }}
         working-directory: lagrange-object-environment

@@ -48,7 +48,7 @@ fn mapped_native_live_observation() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let transport = ImageReadTransport::new(&endpoint, &token, None, Duration::from_secs(10), rt.handle().clone()).unwrap();
     let mut app = Viewer::new(Locator {
-        live: true, image_id: "native-cluster-demo".into(), project_id: "integration".into(),
+        live: true, edit_text: false, image_id: "native-cluster-demo".into(), project_id: "integration".into(),
         member_key: Some("root".into()),
     }, &endpoint, transport, rt.handle().clone()).unwrap();
     app.window().present();

@@ -129,10 +129,67 @@ fn stop(rt: &tokio::runtime::Runtime, actor: JsEnvActor, host: &mut RendererPort
     assert_eq!(bounded(rt, actor.shutdown()), ShutdownOutcome::Clean);
 }
 
+// A real edit gesture is captured while the follow owner is reading. Its
+// eligibility is decided only after the actual GTK rendering work has settled.
+fn selected_echo_preserves_the_typed_gesture(rt: &tokio::runtime::Runtime) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let (mut owner, tx) = host();
+    let actor = JsEnvActor::spawn(environment_loader()).unwrap();
+    install(rt, &actor, tx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    owner.adapter().set_intent_sink(Rc::new(move |event| sink.borrow_mut().push(event)));
+    let handle = run(rt, &actor, &mut owner, r#"(async () => {
+        const {createEnvironmentShell} = await import('environment-shell');
+        const {createSelectionModel} = await import('selection-model');
+        const {createCompositor} = await import('compositor');
+        const compositor = createCompositor({rendererAdapter});
+        const defer = () => { let resolve; const promise = new Promise(done => resolve = done); return {promise, resolve}; };
+        const target = {kind:'ref', imageId:'image', objectId:'text'};
+        const changed = defer(), read = defer(), release = defer(), update = defer(), closed = defer();
+        let held = false;
+        const shell = createEnvironmentShell({selectionModel:createSelectionModel(), compositor,
+          writableSlots:['title'], navigator:{async navigate(subject) {
+            if (held) { read.resolve(); await release.promise; }
+            return {versionToken:'same-record-version', presentations:[{kind:'inspector', subject,
+              context:{fields:{title:{kind:'text',value:'Stored title'}}, references:[]}}]};
+          }}});
+        await shell.openWorkspace(target);
+        await shell.selectObject(target);
+        const follow = shell.followSelected({imageId:'image', async openObservation() {
+          return {cursor:'anchor', changes:(async function* () { yield await changed.promise; await closed.promise; })(),
+            done:closed.promise, stop:closed.resolve};
+        }, onUpdate: update.resolve});
+        await follow.ready;
+        globalThis.beginEcho = () => { held = true; changed.resolve(target); return read.promise.then(() => null); };
+        globalThis.finishEcho = () => { release.resolve(); return update.promise.then(() => null); };
+        globalThis.explicitRefresh = () => shell.inspectSelected().then(() => null);
+        globalThis.stopFollowing = () => follow.stop().then(() => null);
+        return compositor.surfaceHandleForView(shell.inspectorViewId);
+    })()"#).as_str().unwrap().to_owned();
+    let pane = Pane::mount(&mut owner, &handle);
+    run(rt, &actor, &mut owner, "beginEcho()");
+    pane.entry.emit_activate();
+    assert_eq!(events.borrow().len(), 1);
+    run(rt, &actor, &mut owner, "finishEcho()");
+    pane.assert_preserved();
+    assert!(owner.adapter().realization_is_current(&events.borrow()[0]));
+
+    run(rt, &actor, &mut owner, "explicitRefresh()");
+    assert!(!owner.adapter().realization_is_current(&events.borrow()[0]));
+    pane.entry.emit_activate();
+    assert_eq!(events.borrow().len(), 1, "a detached widget cannot submit again");
+    run(rt, &actor, &mut owner, "stopFollowing()");
+    stop(rt, actor, &mut owner);
+}
+
 #[test]
 fn acknowledged_scalar_bridge_and_real_portable_theme_follow() {
     gtk4::init().expect("GTK requires Xvfb");
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+
+    selected_echo_preserves_the_typed_gesture(&rt);
 
     // The full port, actual GTK widgets, honest acknowledgment, and a live JS
     // owner while the GTK application is deliberately held.

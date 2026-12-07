@@ -264,6 +264,7 @@ fn read(stream: &mut TcpStream) -> Option<Value> {
 fn locator() -> Locator {
     Locator {
         live: false,
+        edit_text: false,
         image_id: "i".into(),
         project_id: "p".into(),
         member_key: None,
@@ -280,6 +281,7 @@ fn viewer(rt: &tokio::runtime::Runtime, fixture: &Fixture, locator: Locator) -> 
     .unwrap();
     Viewer::new(locator, &fixture.origin, transport, rt.handle().clone()).unwrap()
 }
+#[track_caller]
 fn drive(viewer: &mut Viewer, mut until: impl FnMut(&Viewer) -> bool) {
     let limit = Instant::now() + Duration::from_secs(6);
     loop {
@@ -290,8 +292,8 @@ fn drive(viewer: &mut Viewer, mut until: impl FnMut(&Viewer) -> bool) {
         }
         assert!(
             Instant::now() < limit,
-            "viewer deadline: {}",
-            viewer.status_text()
+            "viewer deadline at {}: status={}, ready={}, busy={}, queued={}",
+            std::panic::Location::caller(), viewer.status_text(), viewer.ready(), viewer.busy(), viewer.pending_commands()
         );
         thread::sleep(Duration::from_millis(2));
     }
@@ -360,6 +362,7 @@ fn navigation_location(app: &Viewer, object: &str, back: bool, forward: bool) {
     assert_eq!(app.back_button().is_sensitive(), back);
     assert_eq!(app.forward_button().is_sensitive(), forward);
 }
+#[track_caller]
 fn settle_navigation(app: &mut Viewer) {
     drive(app, |v| v.ready() && v.pending_commands() == 0);
 }
@@ -443,10 +446,23 @@ fn authenticated_live_viewer(rt: &tokio::runtime::Runtime) {
     drive(&mut app, |v| v.status_text().contains("Read failed"));
     assert!(app.busy());
     assert!(!app.inspector_pane().is_sensitive());
+    // The failed projection is visible. Its user presses Refresh while the
+    // earlier navigation still owns busy. Its completion republishes failure
+    // before the host can dispatch the queued recovery.
+    let project_reads = || fixture.reads().iter().filter(|id| id.as_str() == "project").count();
+    let before_recovery = project_reads();
+    let (retry_entered, retry_release) = fixture.hold("project");
+    app.refresh_button().emit_clicked();
+    assert_eq!(app.pending_commands(), 1);
     release.send(()).unwrap();
+    drive(&mut app, |_| retry_entered.try_recv().is_ok());
+    assert!(app.busy());
+    assert!(!app.project_pane().is_sensitive());
+    retry_release.send(()).unwrap();
     drive(&mut app, |v| !v.busy());
     assert!(app.status_text().contains("Read failed"));
     assert!(!app.project_pane().is_sensitive());
+    assert_eq!(project_reads(), before_recovery + 1, "one explicit recovery read");
     fixture.data.lock().unwrap().deny_project = false;
     app.enqueue_refresh();
     drive(&mut app, |v| v.ready());

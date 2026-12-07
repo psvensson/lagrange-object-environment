@@ -39,9 +39,24 @@ jobs:
           cargo test --manifest-path hosts/linux/Cargo.toml --locked \
             --test native_live_observation --no-run --message-format=json | \
             node test/native-cluster/test-executable.js native_live_observation > "$RUNNER_TEMP/live-action-path"
+      - name: Compile the YAXO GTK editor action
+        id: compile-yaxo
+        working-directory: lagrange-object-environment
+        run: |
+          set -o pipefail
+          cargo test --manifest-path hosts/linux/Cargo.toml --locked \
+            --test native_yaxo_edit --no-run --message-format=json | \
+            node test/native-cluster/test-executable.js native_yaxo_edit > "$RUNNER_TEMP/yaxo-action-path"
       - name: Real Images SQLite network and GTK
         working-directory: lagrange-object-environment
         timeout-minutes: 5
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-live-sqlite.js \
             "$(cat "$RUNNER_TEMP/live-action-path")" "$GITHUB_WORKSPACE/lagrange-images/src/runtime.js"
+      - name: Real Images SQLite YAXO edit with two GTK Sessions
+        if: ${{ !cancelled() && steps.compile-yaxo.outcome == 'success' }}
+        working-directory: lagrange-object-environment
+        timeout-minutes: 5
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-yaxo-gtk-sqlite.js \
+            "$(cat "$RUNNER_TEMP/yaxo-action-path")" "$GITHUB_WORKSPACE/lagrange-images/src/runtime.js"

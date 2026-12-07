@@ -64,17 +64,20 @@ test('ci policy: source native acceptance always runs on PR/main with exact sour
   const compileIndex = workflow.findIndex(line => line.includes('- name: Compile native artifacts before starting source processes'));
   const proofIndex = workflow.findIndex(line => line.includes('- name: Native source executable and GTK acceptance'));
   assert(compileIndex >= 0 && compileIndex < proofIndex, 'compile both native artifacts before cohort acquisition');
-  assert(workflow.some(line => line.includes('--test native_cluster --no-run')));
+  assert(workflow.some(line => line.includes('--test "${{ matrix.action }}" --no-run')));
+  assert(workflow.some(line => line.includes('node test/native-cluster/test-executable.js "${{ matrix.action }}"')));
   assert(workflow.some(line => line.includes('--locked --bin lagrange-host-linux')));
   const proof = windowOf(workflow, line => line.includes('- name: Native source executable and GTK acceptance'),
     /^      - /, 'source native proof');
   assert.deepEqual(proof.filter(line => /^ {8}timeout-minutes:/.test(line)),
     ['        timeout-minutes: ${{ matrix.stepMinutes }}']);
-  for (const [name, application, stepMinutes, jobMinutes] of [
-    ['native-source-development', undefined, 18, 30], ['native-source-yaxo-edit', 'yaxo', 48, 55],
+  for (const [name, application, action, stepMinutes, jobMinutes] of [
+    ['native-source-development', undefined, 'native_cluster', 18, 30],
+    ['native-source-yaxo-edit', 'yaxo', 'native_yaxo_edit', 48, 55],
   ]) {
     const row = windowOf(job, line => line === '          - job: ' + name, /^ {0,10}\S/, name);
     const value = key => row.filter(line => line.startsWith('            ' + key + ':')).map(line => line.trim());
+    assert.deepEqual(value('action'), ['action: ' + action]);
     assert.deepEqual(value('arguments'), [application ? "arguments: '--application yaxo'" : "arguments: ''"]);
     assert.deepEqual(value('stepMinutes'), ['stepMinutes: ' + stepMinutes]);
     assert.deepEqual(value('jobMinutes'), ['jobMinutes: ' + jobMinutes]);

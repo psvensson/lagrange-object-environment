@@ -6,7 +6,7 @@ use crate::image_read_transport::{read_credential, ImageReadTransport};
 use gtk4::prelude::*;
 use std::{cell::RefCell, io::Read, path::PathBuf, rc::Rc, time::Duration};
 
-pub const HELP: &str = "Usage: lagrange-host-linux view --endpoint ORIGIN --image ID --project ID --credential-file PATH [--ca-file PATH] [--member KEY] [--live]\n\nOpens a read-only Project and inspector. --live authenticates an observation Session and follows the Theme, Project and selected object. Select members and references to read objects; Back and Forward reread visited objects under current authorization. The location names the completed object. Refresh rereads the Theme, Project and selection. History is transient and limited to 64 ordinary object references; pinned historical references are unsupported. The credential file must be private (mode 600). Remote endpoints require verified HTTPS. Plain HTTP is limited to literal loopback. No cluster is provisioned by this executable.";
+pub const HELP: &str = "Usage: lagrange-host-linux view --endpoint ORIGIN --image ID --project ID --credential-file PATH [--ca-file PATH] [--member KEY] [--live [--edit-text]]\n\nOpens a Project and its inspector. The default viewer is read-only. --live authenticates an observation Session and follows the Theme, Project and selected object. Select members and references to read objects; Back and Forward reread visited objects under current authorization. The location names the completed object. Refresh rereads the Theme, Project and selection. History is transient and limited to 64 ordinary object references; pinned historical references are unsupported. The credential file must be private (mode 600). Remote endpoints require verified HTTPS. Plain HTTP is limited to literal loopback. With --live --edit-text, press Enter in the offered text field to submit under your credential. Refresh after an uncertain result before submitting another edit. No cluster is provisioned by this executable.";
 struct Options {
     endpoint: String,
     locator: Locator,
@@ -21,8 +21,14 @@ fn options(args: Vec<String>) -> Result<Options, &'static str> {
     let mut ca = None;
     let mut member = None;
     let mut live = false;
+    let mut edit_text = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if arg == "--edit-text" {
+            if edit_text { return Err("Duplicate viewer option."); }
+            edit_text = true;
+            continue;
+        }
         if arg == "--live" {
             if live { return Err("Duplicate viewer option."); }
             live = true;
@@ -46,10 +52,12 @@ fn options(args: Vec<String>) -> Result<Options, &'static str> {
         }
         *slot = Some(value);
     }
+    if edit_text && !live { return Err("--edit-text requires --live."); }
     Ok(Options {
         endpoint: endpoint.ok_or("Missing --endpoint.")?,
         locator: Locator {
             live,
+            edit_text,
             image_id: image.ok_or("Missing --image.")?,
             project_id: project.ok_or("Missing --project.")?,
             member_key: member,

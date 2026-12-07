@@ -1,4 +1,4 @@
-//! Production module closure for the read-only native viewer. All Environment
+//! Production module closure for the native viewer. All Environment
 //! sources are embedded verbatim; no filesystem, test module or sibling loader.
 use crate::images_composition::public_entry_loader::PublicEntryCompositionLoader;
 use crate::js_env::EmbeddedLoader;
@@ -68,6 +68,8 @@ pub fn environment_loader() -> EmbeddedLoader {
             "native/read-transport",
             crate::image_read_transport::HOST_BINDING_JS,
         )
+        .with_module("command-router", include_str!("../../../../src/command-router.js"))
+        .with_module("native/text-edit", include_str!("text-edit.js"))
         .with_module("native/viewer-session", include_str!("session.js"))
 }
 
