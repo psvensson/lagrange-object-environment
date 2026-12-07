@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {selectedObservation} from './support/selected-observation.js';
 import assert from 'node:assert/strict';
 import {createEnvironmentShell} from '../src/environment-shell.js';
 import {createSelectionModel} from '../src/selection-model.js';
@@ -692,13 +693,11 @@ test('a foreign edit takes NO olm barrier and leaves the inspector alone: an ins
     editBindings: [{viewId: 'custom-view', commandId: 'custom-edit', resolveField: labelResolver, onEditError: (e, recovery) => errors.push({e, recovery})}],
   });
   // A controllable observation feed for the inspector follow.
-  const pending = [];
-  let wake = null;
-  async function* observe() { for (;;) { if (pending.length) { yield pending.shift(); continue; } await new Promise((r) => { wake = r; }); } }
-  const pushChange = (change) => { pending.push(change); if (wake) { const w = wake; wake = null; w(); } };
+  const {openObservation, push: pushChange} = selectedObservation();
   const updates = [];
   const deferred = [];
-  const follow = shell.followSelected({observe, imageId: 'img', onUpdate: (d) => updates.push(d), onDeferred: (c) => deferred.push(c)});
+  const follow = shell.followSelected({openObservation, imageId: 'img', onUpdate: (d) => updates.push(d), onDeferred: (c) => deferred.push(c)});
+  await follow.ready;
   emit({kind: 'edit-field', key: 0, text: 'x'}, surface); // foreign edit, now in flight (blocked on gate)
   await settle();
   assert.equal(router.calls.length, 1, 'the foreign edit is in flight');
@@ -718,7 +717,7 @@ test('a foreign edit takes NO olm barrier and leaves the inspector alone: an ins
   assert.equal(errors.length, 1);
   assert.deepEqual(errors[0].recovery, {}, 'no inspector reread is offered to a foreign binding');
   assert.deepEqual(shell._inspectorToken(), tokenBefore);
-  follow.stop();
+  await follow.stop();
   await compositor.destroy();
 });
 

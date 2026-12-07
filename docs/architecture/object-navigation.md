@@ -64,8 +64,7 @@ and deferred observation drains enter the existing `rereadLane` once. Private
 already-admitted helpers never call a public queued method. Edit dispatch and
 its success/error callbacks, and delegated semantic activation callbacks, remain
 outside this lane because they may await a shell reread. Rejected work does not
-poison later operations. No new queue, timer or lower-read cancellation policy is
-introduced.
+poison later operations.
 
 A selected-object read checks the full selection key and the live descriptor
 before re-presentation and after its completion. An external selection or
@@ -82,7 +81,26 @@ valid token during its read; the association is cleared before any replacement
 attach and on failed or stale completion. Token-free mutation refusal remains
 with the Command/adapter owner.
 
-The existing inspector edit count still defers self-observation while edits are
+`followSelected({imageId, openObservation, authority, readBlockId, signal,
+onUpdate, onError, onDeferred})` opens one image-wide observation lease per
+shell. Composition binds observation authority to the opener and supplies the
+inspector's read context separately. The frozen handle has stable `ready`,
+`stop` and `done` members. Start it and await `ready` before selecting an
+object. Starting with an existing selection first acquires the lease, then
+rereads that selection on the navigation lane. This preserves the visit.
+Matching changes trigger fresh reads. The update callback receives the actual
+admitted descriptor and original change while the descriptor is still current.
+
+Stop, replacement and external cancellation fence the generation immediately.
+A held navigator read gives up the lane and its original paired token. A read
+deferred behind an edit has yet to acquire the token and leaves it usable.
+A late lower result has no effect on a subsequent selection. An admitted
+renderer operation or callback runs to settlement. `stop()` returns `done`,
+which joins those operations and lease retirement. Stopping during startup
+rejects `ready`. Independent lease failure, unexpected exhaustion and callback
+failure reach the current follow's error channel and reject `done`.
+
+The inspector edit count defers self-observation while edits are
 in flight. Its one pending observation now retains the originating follow's ref,
 full key, authority, read binding and abort signal. The success drain uses that
 context, never the context of the edit that happened to settle last. Queued work
@@ -90,7 +108,8 @@ checks the edit barrier again at admission and may re-defer without overwriting
 a newer pending invalidation. Stopped follows and stale identities do not read or
 publish. An edit error's explicitly offered recovery reread instead uses that
 edit's context and clears the deferred follow read, preserving the existing
-single-recovery rule. This adds no observation cursor/done API or native follow.
+single-recovery rule. A failed deferred drain terminates and reports to its
+originating follow independently of the edit result or further feed events.
 
 Queued ref activation rechecks the original live source descriptor before
 selection. Renderer intents re-use their emitted handle only for that invocation's
