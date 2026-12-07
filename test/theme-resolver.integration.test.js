@@ -6,7 +6,10 @@ import {createImageReadService} from '../hosts/image-read-service/server.js';
 import {transport, deferred} from './support/image-read-service.js';
 import {
   Session, createThemeResolver, ThemeResolutionError, createEnvironmentProvisioner,
-  createFakeRendererAdapter, createSessionThemeLifecycle,
+  createFakeRendererAdapter, createSessionThemeLifecycle, createPresentationRegistry,
+  createProjectBrowser, createProjectSubject, createProjectPresentationProvider, createObjectInspectorProvider,
+  createUnavailableRefProvider, createUnauthorizedRefProvider, createObjectNavigator, createCommandRegistry,
+  createEnvironmentShell, createSelectionModel,
 } from '../src/index.js';
 import {createImageClientAdapter, createImageProvisioningPort, createRemoteImageClientAdapter} from '../src/image-client-adapter.js';
 
@@ -745,4 +748,76 @@ test('invalid caller refs are refused before any read', async () => {
   }
   assert.equal(reads, 0);
   assert.throws(() => createThemeResolver(), TypeError);
+});
+
+test('three semantic leases share one authenticated Images observation anchor and retire independently', {
+  skip: Boolean(loadError), timeout: 30_000,
+}, async t => {
+  const f = await setup(t, true, true);
+  await api.createProject({images:f.runtime.images, imageId:IMAGE, projectId:'live', name:'Live project'});
+  const selectedRef = ref(stockToken('text.primary'));
+  await api.addProjectMember({images:f.runtime.images, imageId:IMAGE, projectId:'live',
+    key:'primary', role:'object', target:selectedRef});
+  const authority = await f.allAuthority();
+  const service = await createImageReadService({adapter:f.adapter, imageId:IMAGE,
+    objectReadBlockId:BLOCK, observationBlockId:OBSERVATION_BLOCK,
+    authenticateRequest:request => request.headers.authorization === 'Bearer viewer' ? 'viewer' : null,
+    authorityForIdentity:() => authority, principalForAuthority:grant => f.runtime.authority.principalOf(grant)});
+  const {port} = await service.listen();
+  let anchors = 0, pulls = 0, concurrentPulls = 0, peak = 0;
+  const connection = createImageReadConnection({imageId:IMAGE, authenticatedSession:true, async request(body, {signal}) {
+    const observing = body.operation === 'observe';
+    if (observing) {
+      if (!body.afterCursor) anchors++;
+      peak = Math.max(peak, ++concurrentPulls);
+      pulls++;
+    }
+    try { return await transport(port, 'viewer', {signal, raw:JSON.stringify(body)}); }
+    finally { if (observing) concurrentPulls--; }
+  }});
+  const adapter = createRemoteImageClientAdapter({connection});
+  let lifecycle, theme, project, selected;
+  try {
+    const {principal} = await connection.openSession();
+    assert.equal(principal, 'theme-reader');
+    const styles = [], errors = [];
+    lifecycle = createSessionThemeLifecycle({session:new Session({principal}), rendererAdapter:createFakeRendererAdapter(),
+      nativeStyle:{async setResolvedTokens(tokens) { styles.push(tokens); }, async retire() {}},
+      themeResolver:createThemeResolver({readObject:adapter.readObject}), onThemeError:error => errors.push(error)});
+    const {compositor} = lifecycle;
+    const registry = createPresentationRegistry();
+    for (const provider of [createProjectPresentationProvider, createObjectInspectorProvider,
+      createUnavailableRefProvider, createUnauthorizedRefProvider]) registry.register(provider());
+    const navigator = createObjectNavigator({adapter, presentationRegistry:registry,
+      commandRegistry:createCommandRegistry(), referencesOfValue:api.referencesOfValue});
+    const browser = createProjectBrowser({adapter, presentationRegistry:registry, compositor});
+    const shell = createEnvironmentShell({navigator, selectionModel:createSelectionModel(), compositor,
+      writableSlots:adapter.writableSlots});
+    await compositor.openView({viewId:shell.inspectorViewId, viewDescriptor:{kind:'canvas'},
+      presentationDescriptor:{kind:'inspector', subject:null, parameters:{fields:{}, references:[]}}});
+    const live = {openObservation:adapter.openObservation, signal:connection.signal};
+    theme = lifecycle.start({...live, selection:{kind:'catalog-default', imageId:IMAGE}});
+    await theme.ready;
+    let projectUpdates = 0, selectedUpdates = 0;
+    project = browser.open(createProjectSubject({imageId:IMAGE, projectId:'live'}), {
+      live:{...live, onUpdate() { projectUpdates++; }}});
+    await project.ready;
+    await shell.selectObject(selectedRef, {sourceViewId:browser.viewId});
+    selected = shell.followSelected({...live, imageId:IMAGE, onUpdate() { selectedUpdates++; }});
+    await selected.ready;
+    await putToken(f.runtime, selectedRef.objectId, 'text.primary', 'color', text('#112233'));
+    await waitForThemeProof(() => styles.length === 2 && projectUpdates === 1 && selectedUpdates === 1, 'three owner deliveries');
+    await selected.stop();
+    await putToken(f.runtime, selectedRef.objectId, 'text.primary', 'color', text('#445566'));
+    await waitForThemeProof(() => styles.length === 3 && projectUpdates === 2, 'two remaining owner deliveries');
+    assert.equal(selectedUpdates, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(anchors, 1);
+    assert.equal(peak, 1);
+    assert.ok(pulls >= 3);
+  } finally {
+    const retiring = [theme, project, selected].filter(Boolean).map(attempt => attempt.stop());
+    connection.close();
+    try { await Promise.all([...retiring, lifecycle?.close()]); } finally { await service.close(); }
+  }
 });

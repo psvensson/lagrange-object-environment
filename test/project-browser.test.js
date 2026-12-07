@@ -3,6 +3,7 @@ import test from 'node:test';
 import {createHook} from 'node:async_hooks';
 import {controlledObservation} from './support/controlled-observation.js';
 
+import {createCompositor, createFakeRendererAdapter, RendererResourceLostError} from '../src/index.js';
 import {Perspective, Presentation} from '../src/model.js';
 import {createPresentationRegistry} from '../src/presentation-registry.js';
 import {
@@ -549,6 +550,121 @@ test('superseded opens detach their waits from an outstanding lease retirement',
   }
 });
 
+test('a malformed Project lease fails before reading and cannot stall retirement', async () => {
+  for (const defect of ['absent', 'done', 'stop', 'cursor', 'changes', 'next']) {
+    const {browser, compositor} = projectFixture(() => assert.fail('invalid lease admitted a read'));
+    const errors = [];
+    let stops = 0;
+    const lease = {cursor: 'opaque', changes: {[Symbol.asyncIterator]() { return {next() {}}; }},
+      done: new Promise(() => {}), stop() { stops++; return new Promise(() => {}); }};
+    if (defect === 'next') lease.changes = {[Symbol.asyncIterator]() { return {}; }};
+    else delete lease[defect];
+    const handle = browser.open(subject, {live: liveOptions(null, {
+      openObservation: () => defect === 'absent' ? undefined : lease,
+      onError: error => errors.push(error),
+    })});
+    let results;
+    Promise.allSettled([handle.ready, handle.done]).then(r => { results = r; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(results, defect + ' stranded the malformed generation');
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0] instanceof TypeError);
+    assert.deepEqual(results, [{status: 'rejected', reason: errors[0]}, {status: 'rejected', reason: errors[0]}]);
+    assert.equal(stops, ['absent', 'stop'].includes(defect) ? 0 : 1);
+    assert.deepEqual(compositor.calls(), []);
+    await browser.close();
+  }
+});
+
+test('a late malformed handoff after owned stop releases replacement and attempts cleanup once', async () => {
+  const opening = deferred(), entered = deferred(), reports = [];
+  let stops = 0, reads = 0;
+  const {browser} = projectFixture(() => { reads++; return read(project('p', 'Recovered')); });
+  const first = browser.open(subject, {live: liveOptions(null, {
+    openObservation() { entered.resolve(); return opening.promise; }, onError: error => reports.push(error),
+  })});
+  await entered.promise;
+  const replacement = browser.open(subject);
+  await assert.rejects(first.ready, {name: 'AbortError'});
+  opening.resolve({cursor: '', done: Promise.reject(new Error('malformed receipt')),
+    stop() { stops++; return Promise.reject(new Error('late cleanup')); }});
+  await first.done;
+  assert.equal((await replacement).presentationDescriptor.parameters.project.name, 'Recovered');
+  assert.equal(stops, 1);
+  assert.equal(reads, 1);
+  assert.deepEqual(reports, []);
+  await browser.close();
+});
+
+test('a lease stop returning its rejected done receipt reports that occurrence once', async () => {
+  const feed = controlledObservation(), failure = new Error('one lease receipt');
+  const {browser} = projectFixture(() => read(project('p', 'P')));
+  const handle = browser.open(subject, {live: liveOptions(feed, {
+    openObservation: () => ({...feed.lease, stop() { return feed.lease.done; }}),
+  })});
+  await handle.ready;
+  feed.fail(failure);
+  await assert.rejects(handle.done, e => e === failure);
+});
+
+for (const stage of ['openView', 'presentOn']) {
+  test(`superseded Project opens release all queued work behind an independently held ${stage}`, async () => {
+    const held = deferred(), entered = deferred(), original = controlledObservation();
+    const base = fakeCompositor();
+    const compositor = {...base, async [stage](...args) {
+      entered.resolve();
+      await held.promise;
+      return base[stage](...args);
+    }};
+    const reads = [];
+    const {browser} = projectFixture(({projectId}) => {
+      reads.push(projectId);
+      return read(project(projectId, projectId), projectId);
+    }, compositor);
+    const first = browser.open(subject, {live: liveOptions(original)});
+    if (stage === 'presentOn') {
+      await first.ready;
+      original.emit({kind: 'object.put'});
+    }
+    await entered.promise;
+    const pending = new Set();
+    const hooks = createHook({init(id, type) { if (type === 'PROMISE') pending.add(id); },
+      promiseResolve(id) { pending.delete(id); }});
+    let intermediateOpens = 0, firstDone = false, last;
+    first.done.then(() => { firstDone = true; });
+    async function retireQueued(i) {
+      const queued = browser.open(subject, {authority: {i}, live: liveOptions(null, {
+        openObservation() { intermediateOpens++; throw new Error('Unexpected queued acquisition'); },
+      })});
+      queued.stop();
+      let done = false;
+      queued.done.then(() => { done = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(done, true, 'a never-admitted generation must retire before the renderer releases');
+      await assert.rejects(queued.ready, {name: 'AbortError'});
+    }
+    try {
+      hooks.enable();
+      await retireQueued(0);
+      const baseline = pending.size;
+      for (let i = 1; i <= 32; i++) await retireQueued(i);
+      assert.ok(pending.size <= baseline + 2, `pending promises grew from ${baseline} to ${pending.size}`);
+      assert.equal(firstDone, false, 'the generation that actually admitted the renderer still owns it');
+      assert.equal(intermediateOpens, 0);
+      last = browser.open(createProjectSubject({imageId: 'img', projectId: 'last'}));
+    } finally {
+      hooks.disable();
+      held.resolve();
+      await first.done;
+    }
+    assert.equal((await last).presentationDescriptor.subject.projectId, 'last');
+    assert.deepEqual(reads, stage === 'presentOn' ? ['p', 'p', 'last'] : ['p', 'last']);
+    assert.equal(browser.tokenFor(compositor.descriptor(PROJECT_VIEW_ID)), 'last');
+    await browser.close();
+    assert.equal(base.descriptor(PROJECT_VIEW_ID), null);
+  });
+}
+
 test('unexpected iterator exhaustion retires the live view and invalidates its token', async () => {
   const feed = controlledObservation();
   const {browser} = projectFixture(() => read(project('p', 'P')));
@@ -791,3 +907,52 @@ test('STRUCTURAL GUARD: the repository-root src/ names no Images Project storage
     for (const needle of forbidden) assert.ok(!text.includes(needle), `${file.slice(root.length)} must not contain ${needle}: Images owns Project storage; the Environment names only semantic fields`);
   }
 });
+
+for (const stage of ['createSurface', 'attachPresentation', 'presentOn', 'after-open']) {
+  for (const independentFailure of [false, true]) {
+    test(`native close during Project ${stage} joins its actual outcome (renderer failure ${independentFailure})`, async () => {
+      const entered = deferred(), release = deferred(), fake = createFakeRendererAdapter();
+      const error = new RendererResourceLostError('the compositor (Session composition) has been destroyed');
+      let arm = stage !== 'presentOn';
+      const held = async (method, args) => {
+        const value = await fake[method](...args);
+        if (arm) {
+          entered.resolve();
+          await release.promise;
+          if (independentFailure) throw error;
+        }
+        return value;
+      };
+      const method = stage === 'createSurface' ? 'createSurface' : 'attachPresentation';
+      const adapter = stage === 'after-open' ? fake : {...fake, [method]:(...args) => held(method, args)};
+      const owner = createCompositor({rendererAdapter:adapter});
+      const compositor = stage === 'after-open' ? {...owner, async openView(view) {
+        const id = await owner.openView(view);
+        entered.resolve();
+        await release.promise;
+        if (independentFailure) throw error;
+        return id;
+      }} : owner;
+      const {browser} = projectFixture(() => read(project('p', 'live')), compositor);
+      const feed = controlledObservation();
+      const handle = browser.open(subject, {live:liveOptions(feed)});
+      if (stage === 'presentOn') {
+        await handle.ready;
+        arm = true;
+        feed.emit({kind:'object.put', objectId:'changed'});
+      }
+      await entered.promise;
+      handle.stop();
+      const closing = owner.destroy();
+      let joined = false;
+      handle.done.then(() => { joined = true; }, () => { joined = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(joined, false);
+      release.resolve();
+      if (independentFailure) await assert.rejects(handle.done, reason => reason === error);
+      else await handle.done;
+      await closing;
+      assert.equal(fake.liveResourceCount(), 0);
+    });
+  }
+}
