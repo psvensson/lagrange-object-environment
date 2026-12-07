@@ -38,6 +38,7 @@ async function editorRelay({endpoint, token, objectId, winner, signal}) {
   assert.equal(upstream.origin, endpoint);
   assert.equal(upstream.hostname, '127.0.0.1');
   const pending = new Set(), writes = [];
+  const activity = new Map();
   const lifetime = new AbortController();
   const controller = AbortSignal.any([signal, lifetime.signal]);
   const failure = Promise.withResolvers();
@@ -49,20 +50,33 @@ async function editorRelay({endpoint, token, objectId, winner, signal}) {
     assert(req.headers.authorization === 'Bearer ' + token, 'expected only the GTK writer credential');
     const body = await bytes(req, MAX_REQUEST_BYTES);
     const input = JSON.parse(body);
+    const operation = ['session', 'project', 'object', 'observe', 'edit-text-slot'].includes(input.operation)
+      ? input.operation : 'unknown';
+    const label = operation === 'object' && input.objectId === objectId ? 'selected-object' : operation;
+    let counts = activity.get(label);
+    if (!counts) {
+      counts = {started:0, replies:0, lastHttp:null, lastRequestMs:null};
+      activity.set(label, counts);
+    }
+    const started = performance.now();
+    counts.started++;
     let attempt;
     if (input.operation === 'edit-text-slot') {
       assert.equal(input.objectId, objectId);
       assert.equal(input.imageId, IMAGE);
       assert.equal(input.slot, slot);
-      assert.equal(input.versionToken, displayed, 'writer submitted the token returned by its last object read');
+      assert.ok(input.versionToken === displayed, 'writer submitted the token returned by its last object read');
       attempt = {text:input.text, status:null};
       writes.push(attempt);
       if (input.text === 'Stale') {
         const admittedToken = await winner('Winner');
-        assert.equal(input.versionToken, admittedToken, 'the independent winning CAS overtook exactly the held GTK token');
+        assert.ok(input.versionToken === admittedToken, 'the independent winning CAS overtook exactly the held GTK token');
       }
     }
     const response = await forward(upstream, body, req.headers.authorization, requestSignal);
+    counts.replies++;
+    counts.lastHttp = response.status;
+    counts.lastRequestMs = Math.round(performance.now() - started);
     if (input.operation === 'object' && input.objectId === objectId && response.status === 200) {
       const shown = JSON.parse(response.data).result;
       displayed = shown.record.versionToken;
@@ -100,6 +114,11 @@ async function editorRelay({endpoint, token, objectId, winner, signal}) {
   server.listen(0, '127.0.0.1');
   await listening;
   return {endpoint:'http://127.0.0.1:' + server.address().port, writes, failure:failure.promise, get slot() { return slot; },
+    diagnostics() {
+      const expected = new Map([['Ada', 'initial'], ['Stale', 'conflict'], ['Uncertain', 'ambiguous'], ['Final', 'final']]);
+      return {requests: Object.fromEntries(activity), attempts: writes.slice(0, 8).map(attempt =>
+        ({stage:expected.get(attempt.text) ?? 'other', http:attempt.status})), totalAttempts:writes.length};
+    },
     async close() {
       lifetime.abort();
       const closing = new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
@@ -147,8 +166,12 @@ export async function proveYaxoGtkEdit({testBinary, endpoint, credentialFile, ed
       {text:'Uncertain',status:200}, {text:'Final',status:200}], 'the native writer never replays any gesture');
     assertYaxoTextDelta(before, await readAfter(), {slot: relay.slot, text: 'Final', commits: 5});
     active.throwIfAborted();
-  } catch (error) { failures.push(error); }
-  finally {
+  } catch (error) {
+    failures.push(error);
+    // Keep the first cause intact. Emit only fixture stages, counts and HTTP
+    // statuses from the relayed writer. The separate reader stays direct.
+    if (relay) console.error('GTK writer transport', JSON.stringify(relay.diagnostics()));
+  } finally {
     lifetime.abort();
     writer.close();
     for (const close of [async () => { stop(); if (stopping) assert.deepEqual(await stopping, {code:0,signal:null}); },

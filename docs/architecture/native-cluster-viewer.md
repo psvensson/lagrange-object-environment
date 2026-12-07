@@ -22,7 +22,9 @@ lagrange-host-linux view --live --endpoint "$ENDPOINT" \
 
 Press Enter in the native field to submit its displayed version. The writer
 rereads the authoritative value on success or conflict. The reader observes
-commits without Refresh. A lost response leaves the outcome unknown. Return to
+commits without Refresh. The last edit receipt stays visible through passive reads
+that still disclose the same subject, slot and text. A new visit, explicit Refresh
+or a different disclosure withdraws that feedback. A lost response leaves the outcome unknown. Return to
 the edited object and click Refresh for a fresh authorized read before choosing
 whether to submit another edit. Navigation and passive updates keep the write
 blocked.

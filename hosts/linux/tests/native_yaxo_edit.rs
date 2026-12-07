@@ -45,11 +45,43 @@ fn submit(view: &Viewer, value: &str) {
     field.emit_activate();
 }
 
+fn pane_state(view: &Viewer, [root, node]: [&str; 2]) -> String {
+    let location = match view.location_text().as_str() {
+        "" => "absent",
+        current if current == root => "root",
+        current if current == node => "text",
+        _ => "other",
+    };
+    let field = match entry(view).as_ref().map(|field| field.text()).as_deref() {
+        None => "absent",
+        Some("Tove") => "initial",
+        Some("Forbidden") => "denied draft",
+        Some("Ada") => "accepted",
+        Some("Stale") => "stale draft",
+        Some("Winner") => "winner",
+        Some("Uncertain") => "ambiguous",
+        Some("After timeout") => "concurrent",
+        Some("Final") => "final",
+        Some(_) => "other",
+    };
+    format!(
+        "mapped={} ready={} busy={} location={location} field={field} discarded={} status={}",
+        view.window().is_mapped(),
+        view.ready(),
+        view.busy(),
+        view.discarded_intents(),
+        view.status_text()
+    )
+}
+
 fn drive(
+    stage: &str,
+    locations: [&str; 2],
     writer: &mut Viewer,
     reader: &mut Viewer,
     mut until: impl FnMut(&Viewer, &Viewer) -> bool,
 ) {
+    eprintln!("GTK action: {stage}");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         writer.tick();
@@ -60,9 +92,9 @@ fn drive(
         }
         assert!(
             Instant::now() < deadline,
-            "GTK deadline: writer {}, reader {}",
-            writer.status_text(),
-            reader.status_text()
+            "GTK deadline at {stage}: writer [{}], reader [{}]",
+            pane_state(writer, locations),
+            pane_state(reader, locations)
         );
         thread::sleep(Duration::from_millis(2));
     }
@@ -91,6 +123,7 @@ fn mapped_native_yaxo_edit() {
             .find(|m| m["key"] == "application/root")
             .unwrap()["target"],
     );
+    let locations = [root_location.as_str(), text_location.as_str()];
     assert_eq!(oracle["value"]["value"], "Tove");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -131,79 +164,165 @@ fn mapped_native_yaxo_edit() {
     };
     let mut writer = open("OE_YAXO_WRITER", "application/root");
     let mut reader = open("OE_YAXO_READER", "application/text");
-    drive(&mut writer, &mut reader, |w, r| {
-        w.ready()
-            && r.ready()
-            && w.window().is_mapped()
-            && r.window().is_mapped()
-            && w.location_text() == root_location
-            && r.location_text() == text_location
-            && shows(r, "Tove")
-    });
+    drive(
+        "initial authorized reads",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, r| {
+            w.ready()
+                && r.ready()
+                && w.window().is_mapped()
+                && r.window().is_mapped()
+                && w.location_text() == root_location
+                && r.location_text() == text_location
+                && shows(r, "Tove")
+        },
+    );
     let writer_handles = writer.surface_handles().unwrap();
     let reader_handles = reader.surface_handles().unwrap();
     buttons(&writer.project_pane())[index].emit_clicked();
-    drive(&mut writer, &mut reader, |w, _| {
-        w.ready() && w.location_text() == text_location && shows(w, "Tove")
-    });
+    drive(
+        "select writable text",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, _| w.ready() && w.location_text() == text_location && shows(w, "Tove"),
+    );
     submit(&reader, "Forbidden");
-    drive(&mut writer, &mut reader, |_, r| {
-        r.ready() && r.status_text() == "Edit denied"
-    });
+    drive(
+        "reader edit denied",
+        locations,
+        &mut writer,
+        &mut reader,
+        |_, r| r.ready() && r.status_text() == "Edit denied",
+    );
     submit(&writer, "Ada");
     let mut acknowledged = false;
-    drive(&mut writer, &mut reader, |w, r| {
-        acknowledged |=
-            w.status_text() == "Edit accepted · Current value reread" && shows(w, "Ada");
-        acknowledged && w.ready() && shows(w, "Ada") && r.ready() && shows(r, "Ada")
-    });
+    drive(
+        "writer acknowledgement and observed edit",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, r| {
+            acknowledged |=
+                w.status_text() == "Edit accepted · Current value reread" && shows(w, "Ada");
+            acknowledged && w.ready() && shows(w, "Ada") && r.ready() && shows(r, "Ada")
+        },
+    );
+    writer.back_button().emit_clicked();
+    drive(
+        "leave acknowledged text",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, _| {
+            w.ready()
+                && w.location_text() == root_location
+                && w.status_text() == "Connected · Text editing"
+        },
+    );
+    writer.forward_button().emit_clicked();
+    drive(
+        "return without resurrecting acknowledgement",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, _| {
+            w.ready()
+                && w.location_text() == text_location
+                && shows(w, "Ada")
+                && w.status_text() == "Connected · Text editing"
+        },
+    );
     let pre_conflict = entry(&writer).unwrap();
     submit(&writer, "Stale");
     let mut conflicted = false;
-    drive(&mut writer, &mut reader, |w, r| {
-        conflicted |=
-            w.status_text() == "Edit conflicted · Current value reread" && shows(w, "Winner");
-        conflicted && w.ready() && shows(w, "Winner") && r.ready() && shows(r, "Winner")
-    });
+    drive(
+        "CAS conflict and observed winner",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, r| {
+            conflicted |=
+                w.status_text() == "Edit conflicted · Current value reread" && shows(w, "Winner");
+            conflicted && w.ready() && shows(w, "Winner") && r.ready() && shows(r, "Winner")
+        },
+    );
     assert_ne!(entry(&writer).unwrap(), pre_conflict);
     pre_conflict.set_text("Detached");
     pre_conflict.emit_activate();
     submit(&writer, "Uncertain");
-    drive(&mut writer, &mut reader, |w, r| {
-        w.ready()
-            && w.status_text().starts_with("Edit outcome unknown")
-            && r.ready()
-            && shows(r, "Uncertain")
-    });
+    drive(
+        "committed response lost",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, r| {
+            w.ready()
+                && w.status_text().starts_with("Edit outcome unknown")
+                && r.ready()
+                && shows(r, "Uncertain")
+        },
+    );
     marker("AMBIGUOUS");
-    drive(&mut writer, &mut reader, |w, r| {
-        w.ready() && shows(w, "After timeout") && shows(r, "After timeout")
-    });
+    drive(
+        "new passive realization after timeout",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, r| w.ready() && shows(w, "After timeout") && shows(r, "After timeout"),
+    );
     submit(&writer, "Passive replay");
     writer.back_button().emit_clicked();
-    drive(&mut writer, &mut reader, |w, _| {
-        w.ready()
-            && w.location_text() == root_location
-            && w.status_text().starts_with("Editing paused")
-    });
+    drive(
+        "navigate away while blocked",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, _| {
+            w.ready()
+                && w.location_text() == root_location
+                && w.status_text().starts_with("Editing paused")
+        },
+    );
     writer.forward_button().emit_clicked();
-    drive(&mut writer, &mut reader, |w, _| {
-        w.ready()
-            && w.location_text() == text_location
-            && shows(w, "After timeout")
-            && w.status_text().starts_with("Edit outcome unknown")
-    });
+    drive(
+        "return without rearming",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, _| {
+            w.ready()
+                && w.location_text() == text_location
+                && shows(w, "After timeout")
+                && w.status_text().starts_with("Edit outcome unknown")
+        },
+    );
     submit(&writer, "Navigation replay");
     writer.refresh_button().emit_clicked();
-    drive(&mut writer, &mut reader, |w, _| {
-        w.ready() && w.status_text() == "Connected · Text editing" && shows(w, "After timeout")
-    });
+    drive(
+        "explicit refresh rearms editor",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, _| {
+            w.ready() && w.status_text() == "Connected · Text editing" && shows(w, "After timeout")
+        },
+    );
     submit(&writer, "Final");
     let mut final_ack = false;
-    drive(&mut writer, &mut reader, |w, r| {
-        final_ack |= w.status_text() == "Edit accepted · Current value reread" && shows(w, "Final");
-        final_ack && w.ready() && shows(w, "Final") && r.ready() && shows(r, "Final")
-    });
+    drive(
+        "final acknowledgement and observed edit",
+        locations,
+        &mut writer,
+        &mut reader,
+        |w, r| {
+            final_ack |=
+                w.status_text() == "Edit accepted · Current value reread" && shows(w, "Final");
+            final_ack && w.ready() && shows(w, "Final") && r.ready() && shows(r, "Final")
+        },
+    );
     assert_eq!(writer.surface_handles().as_ref(), Some(&writer_handles));
     assert_eq!(reader.surface_handles().as_ref(), Some(&reader_handles));
     assert_eq!(writer.location_text(), text_location);

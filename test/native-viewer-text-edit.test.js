@@ -4,9 +4,9 @@ import {createNativeTextEditor} from '../hosts/linux/src/native_viewer/text-edit
 
 function harness() {
   let n = 0, admitted = true, writes = 0, outcome = 'ack', read = 'ok';
-  const descriptor = (objectId = 'text', slot = 'caption') => ({kind:'inspector',
-    subject:{kind:'ref', imageId:'image', objectId}, parameters:{writable:[slot]}, epoch:String(++n)});
-  let shown = descriptor();
+  const descriptor = (objectId = 'text', slot = 'caption', value = 'Ada') => ({kind:'inspector',
+    subject:{kind:'ref', imageId:'image', objectId}, parameters:{writable:[slot], fields:{[slot]:{kind:'text', value}}}, epoch:String(++n)});
+  let shown = descriptor(), afterCommand = () => {};
   const reread = async () => {
     if (read === 'error') throw Error('failed read after dispatch');
     if (read === 'denied') return shown = {...shown, kind:'unauthorized-reference'};
@@ -17,9 +17,14 @@ function harness() {
       if (key !== 0) return null;
       writes++;
       if (outcome === 'noop') return onEdited(null);
-      if (outcome !== 'ack') return onEditError({name:outcome}, {reread});
+      if (outcome !== 'ack') {
+        await onEditError({name:outcome}, {reread});
+        afterCommand();
+        return;
+      }
       const ack = {objectId:shown.subject.objectId};
       await onEdited(ack);
+      afterCommand();
       return ack;
     }, inspectSelected:reread};
   const editor = createNativeTextEditor({shell, commandRouter:{}, compositor:{
@@ -28,7 +33,7 @@ function harness() {
   return {editor, act:(handle='i', epoch=shown.epoch, key=0) => editor.activate(handle, {kind:'edit-field', key, text:'Ada'}, epoch),
     status:() => editor.status(), setOutcome:x=>{outcome=x;}, setRead:x=>{read=x;}, setAdmitted:x=>{admitted=x;},
     restrict:() => shown = {...shown, kind:'unauthorized-reference'},
-    move:(...args)=>shown=descriptor(...args), reread, writes:()=>writes};
+    afterCommand:callback => { afterCommand = callback; }, move:(...args)=>shown=descriptor(...args), reread, writes:()=>writes};
 }
 
 test('the native editor accepts the current inspector epoch only and requires a routed acknowledgement', async () => {
@@ -39,7 +44,7 @@ test('the native editor accepts the current inspector epoch only and requires a 
   h.setOutcome('ack'); await h.act(); assert.equal(h.status(),'confirmed');
   h.move('twin'); h.move('text'); h.restrict(); assert.equal(h.status(),'available');
   h.move(); await h.act(); assert.equal(h.status(),'confirmed');
-  h.move(); assert.equal(h.status(),'available');
+  h.move('text', 'caption', 'Later'); assert.equal(h.status(),'available');
 });
 
 test('confirmation and conflict each wait for an independent authorized reread', async () => {
@@ -64,4 +69,44 @@ test('denial and ambiguous transport stay distinct; only explicit fresh same-sub
   await h.act(); assert.equal(h.writes(),2);
   h.editor.refreshed(await h.reread());
   h.setOutcome('ack'); await h.act(); assert.equal(h.writes(),3); assert.equal(h.status(),'confirmed');
+});
+
+
+for (const [outcome, status] of [['ack', 'confirmed'], ['CommandConflictError', 'conflict'], ['CommandAuthorizationError', 'denied']]) {
+  test(`a passive equivalent realization before the first GTK projection retains ${status}`, async () => {
+    const h = harness();
+    h.setOutcome(outcome);
+    let previousEpoch;
+    h.afterCommand(() => {
+      previousEpoch = h.move().epoch;
+      h.editor.observed(h.move()); // the read lands before the command receipt reaches GTK
+    });
+    await h.act();
+    assert.equal(h.status(), status);
+    await h.act('i', previousEpoch);
+    assert.equal(h.writes(), 1);
+    h.editor.observed(h.move('text', 'caption', 'Another value'));
+    h.editor.observed(h.move());
+    assert.equal(h.status(), 'available');
+  });
+}
+
+test('intervening admitted reads and navigation permanently withdraw previous edit feedback', async () => {
+  const h = harness();
+  for (const replace of [() => h.move('twin'), () => h.move('text', 'other'), h.restrict]) {
+    h.afterCommand(() => {
+      h.editor.observed(replace());
+      h.editor.observed(h.move());
+    });
+    await h.act();
+    assert.equal(h.status(), 'available');
+  }
+  h.afterCommand(() => {});
+  await h.act();
+  h.editor.navigated();
+  h.editor.observed(h.move());
+  assert.equal(h.status(), 'available');
+  await h.act();
+  h.editor.refreshed(await h.reread());
+  assert.equal(h.status(), 'available');
 });

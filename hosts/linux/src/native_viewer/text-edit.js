@@ -18,8 +18,24 @@ export function createNativeTextEditor({shell, compositor, commandRouter, epochF
       && descriptor.parameters.writable?.length === 1 && descriptor.parameters.writable[0] === target.slot
       && Boolean(epochFor(target.handle, descriptor));
   }
+  function textFor(target, descriptor) {
+    const field = descriptor?.parameters?.fields?.[target.slot];
+    return field?.kind === 'text' && typeof field.value === 'string' ? field.value : undefined;
+  }
+  function matchesFeedback(descriptor) {
+    return isCurrent(feedback.target, descriptor) && feedback.text !== undefined
+      && textFor(feedback.target, descriptor) === feedback.text;
+  }
+  function observed(descriptor) {
+    // The follow owner calls this on each admitted read, even when GTK
+    // coalesces its status projections. A different disclosure ends continuity.
+    if (!blocked && feedback && !matchesFeedback(descriptor)) feedback = null;
+  }
+  function navigated() {
+    if (!blocked) feedback = null;
+  }
   function refreshed(descriptor) {
-    if (blocked && canAct() && isCurrent(blocked, descriptor)) { blocked = null; feedback = null; }
+    if (!blocked || (canAct() && isCurrent(blocked, descriptor))) { blocked = null; feedback = null; }
   }
   async function activate(handle, intent, epoch) {
     if (blocked || running || !canAct() || intent?.kind !== 'edit-field' || !epoch) return;
@@ -27,17 +43,24 @@ export function createNativeTextEditor({shell, compositor, commandRouter, epochF
     if (descriptor?.kind !== 'inspector' || descriptor.parameters.writable?.length !== 1
         || !sameSubject(descriptor.subject, shell.navigationState().current) || epochFor(handle, descriptor) !== epoch) return;
     const target = {handle, subject:descriptor.subject, slot:descriptor.parameters.writable[0]};
-    let result = null, readError = null, presented = descriptor;
+    let readError = null;
+    function record(result, presented) {
+      feedback = {target, result, text:textFor(target, presented)};
+      if (result === 'uncertain' || result.endsWith('-read-failed')) blocked = target;
+    }
     async function reconcile(acknowledgement, read) {
-      result = acknowledgement + '-read-failed';
       try {
-        if (!canAct() || !sameSubject(target.subject, shell.navigationState().current)) return;
-        const refreshed = await read();
-        if (canAct() && isCurrent(target, refreshed)) {
-          result = acknowledgement;
-          presented = refreshed;
+        if (canAct() && sameSubject(target.subject, shell.navigationState().current)) {
+          const refreshed = await read();
+          if (canAct() && isCurrent(target, refreshed)) {
+            // Capture the actual command receipt before the shell releases its
+            // edit barrier and delivers an independently admitted follow read.
+            record(acknowledgement, refreshed);
+            return;
+          }
         }
       } catch (error) { readError = error; }
+      record(acknowledgement + '-read-failed', descriptor);
     }
     running = true;
     feedback = null;
@@ -45,14 +68,12 @@ export function createNativeTextEditor({shell, compositor, commandRouter, epochF
       await shell.handleEditField({surfaceHandle:handle, key:intent.key, text:intent.text, commandId:nativeTextCommand,
         commandRouter, onEdited(ack) {
           if (ack === null) return;
-          if (ack?.objectId !== target.subject.objectId) { result = 'uncertain'; return; }
+          if (ack?.objectId !== target.subject.objectId) { record('uncertain', descriptor); return; }
           return reconcile('confirmed', shell.inspectSelected);
         }, onEditError(error, {reread}) {
           if (error?.name === 'CommandConflictError') return reconcile('conflict', reread);
-          result = error?.name === 'CommandAuthorizationError' ? 'denied' : 'uncertain';
+          record(error?.name === 'CommandAuthorizationError' ? 'denied' : 'uncertain', descriptor);
         }});
-      if (result === 'uncertain' || result?.endsWith('-read-failed')) blocked = target;
-      if (result) feedback = {target, result, descriptor:presented};
       if (readError?.name === 'RendererResourceLostError') throw readError;
     } finally { running = false; }
   }
@@ -60,9 +81,7 @@ export function createNativeTextEditor({shell, compositor, commandRouter, epochF
     if (blocked) {
       return sameSubject(blocked.subject, shell.navigationState().current) ? feedback.result : 'refresh-original';
     }
-    if (feedback && (inspector(feedback.target.handle) !== feedback.descriptor
-        || !sameSubject(feedback.target.subject, shell.navigationState().current))) feedback = null;
-    return feedback?.result ?? 'available';
+    return feedback && matchesFeedback(inspector(feedback.target.handle)) ? feedback.result : 'available';
   }
-  return Object.freeze({activate, refreshed, status, needsRefresh:() => Boolean(blocked)});
+  return Object.freeze({activate, navigated, observed, refreshed, status, needsRefresh:() => Boolean(blocked)});
 }

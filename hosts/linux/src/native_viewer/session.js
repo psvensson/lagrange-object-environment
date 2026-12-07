@@ -200,7 +200,11 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
     try {
       handle = entry.handle = start({
         ...options, signal:connection.signal,
-        onUpdate() { if (present()) changed(); },
+        onUpdate(descriptor) {
+          if (!present()) return;
+          if (kind === 'selection') panes.editor?.observed(descriptor);
+          changed();
+        },
         onError() { if (present()) { entry.failed = true; changed(); } },
       });
     } catch (error) {
@@ -327,7 +331,10 @@ function createLiveViewer({rendererAdapter, nativeStyle, imageId, projectId, mem
   }
   async function navigate(move) {
     if (ending() || result()?.kind !== 'ready') return current;
-    try { await foreground(move); }
+    try {
+      // A stale gesture or unavailable traversal does not establish a visit.
+      if (await foreground(move)) panes.editor?.navigated();
+    }
     catch (error) {
       if (ending()) return current;
       if (error instanceof RendererResourceLostError || connection.signal.aborted) return failTerminal(error);
