@@ -4,7 +4,7 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {PUBLISHED_PACKAGE, SOURCE_DEVELOPMENT} from '../examples/native-cluster/runtime-selection.js';
-import {SOURCE_DEVELOPMENT_BOUNDS} from '../examples/native-cluster/demo-limits.js';
+import {sourceWorkload} from '../examples/native-cluster/demo-limits.js';
 
 // CI configuration as EXECUTABLE POLICY for the browser proof lane (Bead vbe),
 // in the shape hosts/linux/tests/portable_images_artifact.rs already uses for
@@ -46,7 +46,8 @@ test('ci policy: source native acceptance always runs on PR/main with exact sour
     'snapshot-1.json', 'snapshot-2.json'], 'upload only explicit sanitized exports, never private run files');
   assert(artifact.includes('          if-no-files-found: error'));
   const job = windowOf(workflow, line => line === '  native-source-development:', /^  \S/, 'source native job');
-  exactlyOneTimeout(job, 4, 'source native job', 30);
+  assert.deepEqual(job.filter(line => /^ {4}timeout-minutes:/.test(line)),
+    ['    timeout-minutes: ${{ matrix.jobMinutes }}']);
   for (const [repository, revision] of [['psvensson/lagrange', SOURCE_DEVELOPMENT.revision],
     ['psvensson/lagrange-images', SOURCE_DEVELOPMENT.imagesRevision]]) {
     const checkout = windowOf(workflow, line => line.trim() === `repository: ${repository}`,
@@ -67,9 +68,18 @@ test('ci policy: source native acceptance always runs on PR/main with exact sour
   assert(workflow.some(line => line.includes('--locked --bin lagrange-host-linux')));
   const proof = windowOf(workflow, line => line.includes('- name: Native source executable and GTK acceptance'),
     /^      - /, 'source native proof');
-  const proofMinutes = exactlyOneTimeout(proof, 8, 'source native proof', 18);
-  assert.ok(proofMinutes * 60_000 > SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs,
-    'the CI proof backstop must exceed the hard source acceptance ceiling');
+  assert.deepEqual(proof.filter(line => /^ {8}timeout-minutes:/.test(line)),
+    ['        timeout-minutes: ${{ matrix.stepMinutes }}']);
+  for (const [name, application, stepMinutes, jobMinutes] of [
+    ['native-source-development', undefined, 18, 30], ['native-source-yaxo-edit', 'yaxo', 48, 55],
+  ]) {
+    const row = windowOf(job, line => line === '          - job: ' + name, /^ {0,10}\S/, name);
+    const value = key => row.filter(line => line.startsWith('            ' + key + ':')).map(line => line.trim());
+    assert.deepEqual(value('arguments'), [application ? "arguments: '--application yaxo'" : "arguments: ''"]);
+    assert.deepEqual(value('stepMinutes'), ['stepMinutes: ' + stepMinutes]);
+    assert.deepEqual(value('jobMinutes'), ['jobMinutes: ' + jobMinutes]);
+    assert.ok(stepMinutes * 60_000 > sourceWorkload(application).bounds.acceptanceMs && jobMinutes > stepMinutes);
+  }
   assert(proof.some(line => line.includes('node test/native-cluster/run-source.js')));
   assert(proof.includes('          OE_SOURCE_EVIDENCE_DIR: ${{ runner.temp }}/native-source-evidence'));
   for (const argument of ['--lagrange-checkout', '--images-checkout', '--native-binary']) {

@@ -31,9 +31,44 @@ async function credential(path) {
   } finally { await file.close(); }
 }
 
-export async function createDevelopmentDeployment(config, {stage = () => {}, lagrangeRuntime = null, cleanupFailure = () => {}, installLiveAcceptance} = {}) {
+// A native OrderedCollection can store its items in a separate backing object.
+// Grant only an intermediate record that actually connects this collection to
+// its parser-returned first member, using edges visible on the object read lane.
+async function collectionBridgeIds({images, api, objects}) {
+  const links = async ref => {
+    const record = await images.getObject(IMAGE, ref.objectId);
+    return [...Object.values(record?.slots ?? {}), ...(record?.indexed ?? [])]
+      .flatMap(value => api.referencesOfValue(value))
+      .filter(edge => edge.kind === 'ref' && edge.imageId === IMAGE);
+  };
+  const ids = [];
+  for (const [collection, first] of [
+    [objects.documentElements, objects.root], [objects.elements, objects.child], [objects.contents, objects.text],
+  ]) {
+    const edges = await links(collection);
+    if (edges.some(ref => ref.objectId === first.objectId)) continue;
+    let backing = null;
+    for (const edge of edges) {
+      if ((await links(edge)).some(ref => ref.objectId === first.objectId)) {
+        backing = edge;
+        break;
+      }
+    }
+    assert.ok(backing, 'the parsed collection must disclose its first item directly or through its backing record');
+    ids.push(backing.objectId);
+  }
+  return ids;
+}
+
+export async function createDevelopmentDeployment(config, {stage, lagrangeRuntime = null,
+  cleanupFailure = () => {}, installLiveAcceptance, signal} = {}) {
+  signal?.throwIfAborted();
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
+  const editable = config.application === 'yaxo';
+  if ((config.application !== undefined && !editable) || (editable && selection.kind !== 'source-development')) {
+    throw new TypeError('The YAXO application requires the qualified source runtime');
+  }
   // A local demo worker may transfer its already-started seed into the public
   // Images backend. That backend owns closure; the worker retains a raw-handle
   // safety net for failures before a deployment can be returned.
@@ -54,16 +89,22 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       },
     }});
   };
-  return openDevelopmentImage(config, {start, stage, cleanupFailure, installLiveAcceptance,
+  return openDevelopmentImage(config, {start, stage, cleanupFailure, installLiveAcceptance, signal,
     provenance: {lagrangeVersion: selection.version, lagrangeRevision: selection.revision,
       expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection}});
 }
 
-// The hosted SQLite proof supplies its actual application runtime and provenance
-// here. The production selection and the isolated graph installation stay shared.
-export async function openDevelopmentImage(config, {start, stage = () => {}, cleanupFailure = () => {},
-  installLiveAcceptance, provenance}) {
+// C3's explicit runtime factory keeps SQLite and source-cohort identity distinct.
+export async function openDevelopmentImage(config, {start, stage: report = () => {}, cleanupFailure = () => {}, installLiveAcceptance, provenance, signal}) {
+  const stage = name => { signal?.throwIfAborted(); report(name); };
+  signal?.throwIfAborted();
   const expected = await credential(config.credentialFile);
+  const editable = config.application === 'yaxo';
+  if (editable && installLiveAcceptance) throw new TypeError('Choose one acceptance application');
+  const editorCredential = editable ? await credential(config.editorCredentialFile) : null;
+  if (editorCredential && timingSafeEqual(editorCredential, expected)) {
+    throw new TypeError('The editor requires a distinct credential');
+  }
   const api = await import(config.imagesRuntime);
   const imagesRoot = new URL('../', config.imagesRuntime);
   const manifest = JSON.parse(await readFile(new URL('package.json', imagesRoot), 'utf8'));
@@ -74,6 +115,8 @@ export async function openDevelopmentImage(config, {start, stage = () => {}, cle
   try {
     assert.equal(runtime.backend.kind, 'lagrange');
     assert.equal(runtime.backend.durable, true);
+    const installApplication = editable
+      ? (await import('./yaxo-application.js')).admitYaxoApplication({runtime}) : null;
     stage('image-create');
     await runtime.images.createImage({id: IMAGE});
     stage('graph-install');
@@ -97,6 +140,17 @@ export async function openDevelopmentImage(config, {start, stage = () => {}, cle
     await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
       key: 'environment-catalog', role: 'environment',
       target: api.objectRef(environment.catalogRef.imageId, environment.catalogRef.objectId)});
+    let application = null;
+    if (installApplication) {
+      application = await installApplication({api, imageId: IMAGE, editing: true, signal,
+        stage(name, run) { stage(name); return run(); }});
+      signal?.throwIfAborted();
+      await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
+        key: 'application/root', role: 'application-root', target: application.objects.document});
+      signal?.throwIfAborted();
+      await api.addProjectMember({images: runtime.images, imageId: IMAGE, projectId: PROJECT,
+        key: 'application/text', role: 'application-text', target: application.objects.text});
+    }
     stage('binding-install');
     const types = {
       'slot-value': {kind: 'record', fields: [{name: 'value', type: 'string'}]},
@@ -118,18 +172,43 @@ export async function openDevelopmentImage(config, {start, stage = () => {}, cle
     await api.installImageObservationBinding({images: runtime.images, imageId: IMAGE,
       callableInterface: api.objectRef(IMAGE, 'observe-interface'), bindingId: 'observe-binding', blockId: OBSERVATION_BLOCK});
     const readableIds = [api.projectObjectId(PROJECT), 'root', 'target', ...environment.objectIds];
-    const issueReader = ids => runtime.authority.issue({principal: 'development-operator',
-      grants: ids.map(id => ({operation: 'object/read', resource: api.objectResource(IMAGE, id)}))});
-    let authority = issueReader(readableIds);
+    if (application) {
+      for (const ref of Object.values(application.objects)) {
+        assert.equal(ref.kind, 'ref');
+        assert.equal(ref.imageId, IMAGE);
+        readableIds.push(ref.objectId);
+      }
+      readableIds.push(...await collectionBridgeIds({api, images: runtime.images, objects: application.objects}));
+    }
+    const readGrants = ids => [...new Set(ids)].map(id => ({
+      operation: 'object/read', resource: api.objectResource(IMAGE, id),
+    }));
+    const issueReader = ids => runtime.authority.issue({principal: 'development-operator', grants: readGrants(ids)});
+    const contexts = new Map([['development-operator', issueReader(readableIds)]]);
+    if (application) {
+      contexts.set('development-editor', runtime.authority.issue({principal: 'development-editor',
+        grants: [...readGrants(readableIds), {operation: 'object/write',
+          resource: api.objectResource(IMAGE, application.objects.text.objectId)}]}));
+    }
     const adapter = createImageClientAdapter({...api, ...runtime});
     const live = await installLiveAcceptance?.({api, runtime, adapter, nonce: config.nonce,
       restrictReader(excludedId) {
         if (excludedId !== null) assert(readableIds.includes(excludedId));
-        // Each request captures its context at authentication. An already
-        // admitted observation pull must finish under that original context.
-        authority = issueReader(readableIds.filter(id => id !== excludedId));
+        contexts.set('development-operator', issueReader(readableIds.filter(id => id !== excludedId)));
       }});
-    const snapshot = async () => ({
+    async function applicationSnapshot() {
+      const records = {};
+      for (const [name, ref] of Object.entries(application.objects)) {
+        records[name] = await runtime.images.getObject(IMAGE, ref.objectId);
+      }
+      const activation = await runtime.invocations.sendMessage({languageId: 'symmetric-smalltalk',
+        receiver: application.objects.text, message: api.textValue('string'), arguments: []}, {dispatchImage: IMAGE});
+      const value = await runtime.executor.execute(activation);
+      return {application: 'YAXO', records, value, frontier: await runtime.images.frontier(IMAGE),
+        descriptor: await api.readProjectDescriptor({images: runtime.images, imageId: IMAGE, projectId: PROJECT})};
+    }
+
+    const snapshot = application ? applicationSnapshot : async () => ({
       descriptor: await api.readProjectDescriptor({images: runtime.images, imageId: IMAGE, projectId: PROJECT}),
       project: await runtime.images.getObject(IMAGE, api.projectObjectId(PROJECT)),
       root: await runtime.images.getObject(IMAGE, 'root'),
@@ -137,22 +216,25 @@ export async function openDevelopmentImage(config, {start, stage = () => {}, cle
       records: (await runtime.images.listRecords(IMAGE)).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
       history: await runtime.images.history(IMAGE, {afterRevision: 0}),
     });
+    if (application) stage('deployment ready');
     return {
       service: {adapter: live?.viewerAdapter ?? adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
+        ...(application ? {textSlotEdit: {objectId: application.objects.text.objectId,
+          blockId: application.mutationBlock.objectId}} : {}),
         authenticateRequest(request) {
           const supplied = Buffer.from(request.headers.authorization ?? '');
-          return supplied.length === expected.length && timingSafeEqual(supplied, expected)
-            ? 'development-operator' : null;
+          if (supplied.length !== expected.length) return null;
+          if (timingSafeEqual(supplied, expected)) return 'development-operator';
+          return editorCredential && timingSafeEqual(supplied, editorCredential) ? 'development-editor' : null;
         },
-        authorityForIdentity: (identity) => identity === 'development-operator' ? authority : null,
+        authorityForIdentity: identity => contexts.get(identity) ?? null,
         principalForAuthority: (context) => runtime.authority.principalOf(context),
       },
-      provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable,
-        ...provenance},
+      provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable, ...provenance},
       ...(live ? {liveAcceptance: live.control} : {}),
       snapshot,
       // Trusted in-process test seam only; never exposed over HTTP.
-      revoke: () => runtime.authority.revoke(authority),
+      revoke: () => runtime.authority.revoke(contexts.get('development-operator')),
       close: () => runtime.close(),
     };
   } catch (error) {

@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {parseDemoArguments, demoNodeProcessOptions, createDemoTopology, copyDemoTopology,
   verifyDemoPrerequisites} from '../examples/native-cluster/demo-config.js';
-import {DEMO_STARTUP_MS, DEMO_CLEANUP_MS, SOURCE_DEVELOPMENT_BOUNDS}
+import {DEMO_STARTUP_MS, DEMO_CLEANUP_MS, SOURCE_DEVELOPMENT_BOUNDS, sourceWorkload}
   from '../examples/native-cluster/demo-limits.js';
 import {IMAGES_REVISION, LAGRANGE_REVISION} from '../examples/native-cluster/deployment.js';
 import {SOURCE_DEVELOPMENT, PUBLISHED_PACKAGE} from '../examples/native-cluster/runtime-selection.js';
@@ -21,6 +21,15 @@ const IDS = [
 const PACKAGE = {name: 'lagrange-server', version: PUBLISHED_PACKAGE.version, gitHead: LAGRANGE_REVISION,
   type: 'module', main: 'src/public-api.js', exports: {'.': './src/public-api.js'}};
 const SOURCE_SELECTION = {...SOURCE_DEVELOPMENT, specifier: 'file:///source/src/public-api.js'};
+
+test('YAXO editing is explicitly selected on the source-development runtime', () => {
+  const basic = ['--images-checkout', 'images', '--native-binary', 'viewer'];
+  assert.throws(() => parseDemoArguments([...basic, '--application', 'yaxo']), /requires --lagrange-checkout/);
+  const source = [...basic, '--lagrange-checkout', 'lagrange', '--host-id', 'local'];
+  assert.equal(parseDemoArguments(source).application, undefined);
+  assert.throws(() => parseDemoArguments([...source, '--application', 'other']), /requires --lagrange-checkout/);
+  assert.equal(parseDemoArguments([...source, '--application', 'yaxo']).application, 'yaxo');
+});
 
 test('help needs no paths and strict arguments refuse unknown or missing inputs', () => {
   assert.deepEqual(parseDemoArguments(['--help']), {help: true});
@@ -69,13 +78,17 @@ test('exactly one seed and two joiners have nine distinct listeners and three se
 
 test('source research models three hosts on one physical machine and declares formation only on seed', () => {
   const input = {runDirectory: '/fresh/demo', ports: PORTS, nodeIds: IDS};
-  const record = createDemoTopology({...input, selection: SOURCE_SELECTION, hostId: 'physical-host-1'});
+  const source = {...input, selection: SOURCE_SELECTION, hostId: 'physical-host-1'};
+  const record = createDemoTopology(source);
   const {nodes, topology, startupMs} = record;
   const modeledHostIds = IDS.map(id => `oe-local-research-${id}`);
   assert.equal(Object.isFrozen(record), true);
   assert.equal(Object.isFrozen(topology), true);
   assert.equal(Object.isFrozen(topology.modeledHostIds), true);
   assert.equal(startupMs, 600_000);
+  assert.equal(createDemoTopology({...source, application: 'yaxo'}).startupMs, 2_400_000);
+  assert.throws(() => createDemoTopology({...source, application: 'other'}));
+  assert.throws(() => createDemoTopology({...input, selection: undefined, application: 'yaxo'}));
   assert.deepEqual(topology, {profile: 'local-research', processCount: 3, configuredReplicationFactor: 3,
     physicalHostCount: 1, physicalHostId: 'physical-host-1', declaredHostCount: 3, modeledHostIds});
   assert.deepEqual(nodes.map(({configuration}) => configuration.node.hostId), modeledHostIds);
@@ -109,6 +122,16 @@ test('prospective source bounds retain the historical package startup and one cl
   assert.equal(SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs, 885_000);
   assert.equal(SOURCE_DEVELOPMENT_BOUNDS.acceptanceMs - SOURCE_DEVELOPMENT_BOUNDS.cleanupMs
     - SOURCE_DEVELOPMENT_BOUNDS.startupMs, 285_000);
+});
+
+test('only the source YAXO first install selects the longer immutable budget', () => {
+  const ordinary = sourceWorkload();
+  const full = sourceWorkload('yaxo');
+  assert.equal(ordinary.bounds, SOURCE_DEVELOPMENT_BOUNDS);
+  assert.deepEqual(full, {name: 'fresh-yaxo-first-install', bounds: {
+    startupMs: 2_400_000, acceptanceMs: 2_700_000, cleanupMs: DEMO_CLEANUP_MS}});
+  assert.equal(Object.isFrozen(full.bounds), true);
+  assert.throws(() => sourceWorkload('another-program'));
 });
 
 test('topology copies detach and freeze exactly the source or package declaration', () => {
@@ -328,4 +351,17 @@ test('the interactive live flag uses the read-only credential and the same execu
   assert.deepEqual(normal, ['view', '--endpoint', viewer.endpoint, '--image', 'native-cluster-demo',
     '--project', 'integration', '--credential-file', viewer.credentialFile, '--member', 'root']);
   assert.deepEqual(nativeDemoViewerArgs({...viewer, ...parseDemoArguments([...args, '--live'])}), [...normal, '--live']);
+  const yaxoOptions = parseDemoArguments([...args, '--application', 'yaxo']);
+  assert.deepEqual(nativeDemoViewerArgs({...viewer, ...yaxoOptions, editorCredentialFile: '/private/editor'}),
+    [...normal.slice(0, -1), 'application/text']);
+
+  const mixed = [...args, '--application', 'yaxo', '--live'];
+  const expected = /Choose either --live or --application yaxo/;
+  assert.throws(() => parseDemoArguments(mixed), expected);
+  const {main: runSource} = await import('./native-cluster/run-source.js');
+  await assert.rejects(runSource(['/missing/action', ...mixed]), expected);
+  const {runNativeDemoSession} = await import('../examples/native-cluster/launch.js');
+  await assert.rejects(runNativeDemoSession({...yaxoOptions, live: true}, {
+    verifyPrerequisites() { assert.fail('Conflicting modes reached prerequisite admission'); },
+  }), expected);
 });

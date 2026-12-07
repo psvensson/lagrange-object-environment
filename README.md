@@ -38,7 +38,7 @@ does not establish physical three-host resilience. The
 [first accepted source journey](docs/architecture/native-cluster-acceptance.md#first-accepted-local-research-journey-2026-11-29)
 used Lagrange `22b502ad` and passed at PR #116 head `64c8d17` in 142.772 seconds, including the actual mapped
 CLI, native navigation/denial/revocation, unchanged history and clean closure.
-The fixed bounds remain 600 seconds through mapped CLI startup and 900 seconds
+The source browse bounds remain 600 seconds through mapped CLI startup and 900 seconds
 overall, with semantic cancellation at 885 seconds. Ordinary checks passed on
 that head after one Node-job retry. Later heads must pass their own required
 exact-head checks before merge.

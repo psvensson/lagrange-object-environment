@@ -31,6 +31,15 @@ function diagnostic(message = 'schema admission refused', code = 'FORMATION_PEND
     errors: [{name: 'Error', code, message}]}) + '\n';
 }
 
+test('the first-install manifest names the selected workload and its prospective fixed ceilings', async t => {
+  const f = await fixture(t);
+  const manifest = await exportSourceEvidence({...f, application: 'yaxo', failure: new Error('incomplete'),
+    failureStage: 'Installing the demonstration image'});
+  assert.equal(manifest.workload, 'fresh-yaxo-first-install');
+  assert.deepEqual(manifest.bounds, {startupMs: 2_400_000, acceptanceMs: 2_700_000, cleanupMs: 15_000});
+  assert.equal(manifest.outcome, 'failed');
+});
+
 test('export allowlist retains structured causes and validated complete snapshots without private files', async (t) => {
   const f = await fixture(t), secret = 'a'.repeat(64);
   for (const name of ['credential', 'node-0.json', 'config.json', 'native-client.log', 'node-0.log']) {

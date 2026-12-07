@@ -1,11 +1,12 @@
 // Semantic acceptance composes existing process owners; it owns no child kill
 // mechanism, native readiness protocol, cohort loop, or image semantics.
 import assert from 'node:assert/strict';
-import {writeFile} from 'node:fs/promises';
+import {readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {startDemoProcess} from '../../examples/native-cluster/demo-process.js';
 import {createDemoSnapshotReader} from '../../examples/native-cluster/demo-snapshot-evidence.js';
+import {proveYaxoNetworkEdit} from './yaxo-network-journey.js';
 import {IMAGE, PROJECT} from '../../examples/native-cluster/deployment.js';
 import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-selection.js';
 import {DEMO_CLEANUP_MS} from '../../examples/native-cluster/demo-limits.js';
@@ -72,7 +73,7 @@ async function verifyUnauthenticated(endpoint, deadline, signal, fetchImpl, now)
 }
 
 export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testBinary,
-  credentialFile, runDirectory, selection, seedControl, deadline, live = false,
+  credentialFile, editorCredentialFile, application, runDirectory, selection, seedControl, deadline, live = false,
   startNative = startDemoProcess, startAction = ownedProcess, fetchImpl = globalThis.fetch,
   makeReader = createDemoSnapshotReader, writeMarker = writeFile,
   now = () => performance.now(), onStage = () => {}}) {
@@ -239,7 +240,7 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
       phase('native-cli');
       const cliDeadline = stageDeadline(20_000, startupDeadline);
       cli = startNative({file: nativeBinary,
-        args: nativeDemoViewerArgs({endpoint, credentialFile, live}),
+        args: nativeDemoViewerArgs({endpoint, credentialFile, application, live}),
         label: 'native-client', logFile: join(runDirectory, 'native-client.log'), onFailure: fail,
         options: {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C'}}});
       if (stopping || firstFailure) void closeCli();
@@ -248,6 +249,24 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
       mappedReady = true; mapped.resolve();
       phase('native-mapped');
       await wait(closeCli(), semanticDeadline, 'Actual native CLI closure');
+      if (application === 'yaxo') {
+        phase('yaxo-network-edit');
+        await proveYaxoNetworkEdit({endpoint, signal: controller.signal, before: baseline.snapshot,
+          observerToken: (await readFile(credentialFile, 'utf8')).trim(),
+          editorToken: (await readFile(editorCredentialFile, 'utf8')).trim(),
+          async readAfter() {
+            const until = stageDeadline(30_000);
+            const receipt = await wait(seedControl.snapshot(until), until, 'Read edited application');
+            assertProvenance(receipt.provenance, selection);
+            const after = await wait(reader.read(receipt), until, 'Read written edit evidence');
+            phase('after-read', receipt);
+            return after.snapshot;
+          }});
+        guard();
+        phase('yaxo-network-edit-verified');
+        semanticComplete = true;
+        return;
+      }
       if (live) {
         phase('native-live-observation');
         action = startLiveAction({testBinary, endpoint, credentialFile, runDirectory, oracle: baseline.path, startAction});

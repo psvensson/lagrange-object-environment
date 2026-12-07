@@ -48,6 +48,30 @@ This appearance applies to semantic tool panes, not unrelated desktop chrome.
 The launcher creates a fresh image. A future retained reopening path must not
 reinstall this derived default or reset customization.
 
+### Fresh YAXO application
+
+Add `--application yaxo` to the source-development command to install and parse
+the pinned Cuis application. Each run starts with an empty image. This workload
+has a fixed 40-minute startup limit and 45-minute end-to-end qualification
+limit, with 15 seconds reserved for cleanup. These are experimental resource
+limits. The ordinary source browse keeps its 10-minute startup and 15-minute
+end-to-end limits.
+
+The first instrumented three-process run spent 293 seconds installing the
+standard image and was still importing YAXO when the original 600-second
+startup limit expired. Two earlier runs reached tokenizer initialization by
+that limit. The `fresh-yaxo-first-install` evidence manifest identifies the
+selected workload, its actual timing and the phases reached.
+
+A subsequent fresh install on three source processes reached deployment
+readiness in 970 seconds from seed setup. The native window mapped, the
+authenticated network edit passed, and the cohort closed in 1.18 seconds.
+The full run took 16 minutes 59 seconds. Tokenizer initialization took
+422 seconds. [Source acceptance run](https://github.com/psvensson/lagrange-object-environment/actions/runs/47766754275/job/146453591139)
+
+Use one launcher mode per run. `--live` opens the ordinary live Project.
+`--application yaxo` installs the parsed application in a fresh image.
+
 ## Runtime choices
 
 The launcher admits one explicit identity pair, defined by
@@ -138,7 +162,7 @@ endpoint change but cannot prove uninterrupted progress or stagnation.
 
 The seed installs the real Images schema and demonstration graph once.
 Any refusal, including `FORMATION_PENDING` after a ready probe, fails the run
-without retrying the write. The prospective 600-second source startup budget
+without retrying the write. The 600-second source browse startup budget
 includes the actual native client's `native-viewer-ready` event after its window maps.
 The interactive session itself has no lifetime timeout. The configuration
 delegate produces the nodes, topology declaration and selected startup budget
@@ -213,7 +237,7 @@ obtain independent full before/after graph and history snapshots; their equality
 must hold after the read-only journey. These controls exist only on the parent's
 private IPC channel after installation.
 
-The complete source acceptance is bounded to 900 seconds, with semantic work
+The complete source browse acceptance is bounded to 900 seconds, with semantic work
 cancelled by 885 seconds to retain 15 seconds for cleanup. Its 600-second startup
 budget covers worker startup, membership and seed readiness, image installation,
 the baseline snapshot, unauthenticated refusal and actual mapped CLI. Each

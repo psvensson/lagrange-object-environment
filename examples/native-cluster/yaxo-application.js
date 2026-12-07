@@ -25,8 +25,13 @@ export function admitYaxoApplication({runtime, sourceManifest = manifestBytes, s
   return options => installYaxoApplication({...options, runtime, manifest, scope});
 }
 
-async function installYaxoApplication({api, runtime, imageId, editing, manifest, scope,
-  stage = (_name, run) => run()}) {
+async function installYaxoApplication({api, runtime, imageId, editing, manifest, scope, signal,
+  stage: measure = (_name, run) => run()}) {
+  const check = () => signal?.throwIfAborted();
+  const stage = (name, work) => {
+    check();
+    return measure(name, async () => { check(); return work(); });
+  };
   await stage('standard image', () => api.installSymmetricSmalltalkStandardImage({
     images: runtime.images, compilation: runtime.compilation, imageId, lane: 'wasm',
   }));
@@ -38,42 +43,59 @@ async function installYaxoApplication({api, runtime, imageId, editing, manifest,
     ({identity}) => identity === 'cuis-class/YAXO/' + name).classRef;
   let mutationBlock = null;
   if (editing) {
-    const setter = manifest.methods.find(({identity}) =>
-      identity === 'cuis-method/YAXO/XMLStringNode/instance/string:');
-    assert.equal(setter.source, 'string: aString\n\tstring _ aString',
-      'this declared scalar edit is equivalent only to the pinned pure setter');
-    const bindings = await api.instanceVariableBindings({images: runtime.images,
-      imageId, classRef: classRef('XMLStringNode')});
-    assert.equal(typeof bindings.string, 'string');
-    await api.installCallableInterfaceV2({images: runtime.images, imageId,
-      interfaceId: YAXO_MUTATION_BLOCK + '-interface', functionName: 'edit-text',
-      parameters: ['string', 'string', 'text-edit'], result: 'string',
-      types: {'text-edit': {kind: 'record', fields: [{name: 'content', type: 'string'}]}},
+    mutationBlock = await stage('text binding', async () => {
+      const setter = manifest.methods.find(({identity}) =>
+        identity === 'cuis-method/YAXO/XMLStringNode/instance/string:');
+      assert.equal(setter.source, 'string: aString\n\tstring _ aString',
+        'this declared scalar edit is equivalent only to the pinned pure setter');
+      const bindings = await api.instanceVariableBindings({images: runtime.images,
+        imageId, classRef: classRef('XMLStringNode')});
+      assert.equal(typeof bindings.string, 'string');
+      check();
+      await api.installCallableInterfaceV2({images: runtime.images, imageId,
+        interfaceId: YAXO_MUTATION_BLOCK + '-interface', functionName: 'edit-text',
+        parameters: ['string', 'string', 'text-edit'], result: 'string',
+        types: {'text-edit': {kind: 'record', fields: [{name: 'content', type: 'string'}]}},
+      });
+      check();
+      const installed = await api.installImageMutationBinding({images: runtime.images, imageId,
+        callableInterface: api.objectRef(imageId, YAXO_MUTATION_BLOCK + '-interface'),
+        fields: [{name: 'content', slot: bindings.string}],
+        bindingId: YAXO_MUTATION_BLOCK + '-binding', blockId: YAXO_MUTATION_BLOCK});
+      return api.objectRef(imageId, installed.block.id);
     });
-    const installed = await api.installImageMutationBinding({images: runtime.images, imageId,
-      callableInterface: api.objectRef(imageId, YAXO_MUTATION_BLOCK + '-interface'),
-      fields: [{name: 'content', slot: bindings.string}],
-      bindingId: YAXO_MUTATION_BLOCK + '-binding', blockId: YAXO_MUTATION_BLOCK});
-    mutationBlock = api.objectRef(imageId, installed.block.id);
   }
-  const send = async (receiver, selector, args = []) =>
-    runtime.executor.execute(await runtime.invocations.sendMessage({
+  const send = async (receiver, selector, args = []) => {
+    check();
+    const activation = await runtime.invocations.sendMessage({
       languageId: 'symmetric-smalltalk', receiver, message: api.textValue(selector), arguments: args,
-    }, {dispatchImage: imageId}));
+    }, {dispatchImage: imageId});
+    check();
+    try { return await runtime.executor.execute(activation, {signal}); }
+    catch (error) {
+      // The public executor carries the caller's exact signal reason on its
+      // cancellation error. Preserve all independent VM or cleanup failures.
+      if (signal?.aborted && error?.name === 'ActivationCancelledError' && error.reason === signal.reason
+          && !(error instanceof AggregateError)) throw signal.reason;
+      throw error;
+    }
+  };
   await stage('tokenizer initialization', () => send(classRef('XMLTokenizer'), 'initialize'));
-  const stream = await send(api.textValue(XML), 'readStream');
+  const stream = await stage('parse input', () => send(api.textValue(XML), 'readStream'));
   const document = await stage('native parse', () => send(classRef('XMLDOMParser'), 'parseDocumentFrom:', [stream]));
-  const documentElements = await send(document, 'elements');
-  const root = await send(documentElements, 'first');
-  const elements = await send(root, 'elements');
-  const child = await send(elements, 'first');
-  const contents = await send(child, 'contents');
-  const text = await send(contents, 'first');
-  for (const [ref, name] of [[document, 'XMLDocument'], [root, 'XMLElement'],
-    [child, 'XMLElement'], [text, 'XMLStringNode']]) {
-    assert.equal((await api.readBehavior(runtime.images, await send(ref, 'class'))).name.value, name);
-  }
-  assert.deepEqual(await send(text, 'string'), api.textValue('Tove'));
-  assert.deepEqual(await send(root, 'attributeAt:', [api.textValue('lang')]), api.textValue('en'));
-  return {objects: {document, documentElements, root, elements, child, contents, text}, mutationBlock};
+  return stage('parsed graph verification', async () => {
+    const documentElements = await send(document, 'elements');
+    const root = await send(documentElements, 'first');
+    const elements = await send(root, 'elements');
+    const child = await send(elements, 'first');
+    const contents = await send(child, 'contents');
+    const text = await send(contents, 'first');
+    for (const [ref, name] of [[document, 'XMLDocument'], [root, 'XMLElement'],
+      [child, 'XMLElement'], [text, 'XMLStringNode']]) {
+      assert.equal((await api.readBehavior(runtime.images, await send(ref, 'class'))).name.value, name);
+    }
+    assert.deepEqual(await send(text, 'string'), api.textValue('Tove'));
+    assert.deepEqual(await send(root, 'attributeAt:', [api.textValue('lang')]), api.textValue('en'));
+    return {objects: {document, documentElements, root, elements, child, contents, text}, mutationBlock};
+  });
 }

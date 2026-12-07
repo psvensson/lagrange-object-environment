@@ -12,6 +12,14 @@ const hold = () => new Promise(() => {});
 const evidenceDirectory = join(dirname(log), 'evidence');
 mkdirSync(evidenceDirectory, {mode: 0o700});
 const record = (text) => appendFileSync(log, text + '\n');
+// Let the real worker's SIGTERM handler enter shutdown while acquisition is pending.
+async function holdServiceAcquisition(stage) {
+  if (mode !== 'stop-' + stage && mode !== 'reject-' + stage) return;
+  const stopped = new Promise(resolve => process.once('SIGTERM', resolve));
+  record(stage + '-pending');
+  await stopped;
+  if (mode === 'reject-' + stage) throw new Error('independent ' + stage + ' failure');
+}
 const originalSend = process.send.bind(process);
 if (mode.startsWith('send-')) process.send = (message, callback) => {
   if (message.id !== 2) return originalSend(message, callback);
@@ -46,8 +54,16 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
   record('initialized');
   return createDemoNodeLifecycle({configuration: {}, role: mode === 'joiner' || (ceilingFixture && !seedFixture) ? 'joiner' : 'seed',
     evidenceDirectory, createRuntime: () => runtime,
-    async createDeployment() {
+    async createDeployment(_port, recordCleanupFailure, signal) {
       record('installed');
+      if (mode.startsWith('cancel-install-')) {
+        await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+        if (mode === 'cancel-install-independent') throw Object.assign(new Error(signal.reason.message),
+          {name: 'ActivationCancelledError', reason: new Error(signal.reason.message)});
+        if (mode === 'cancel-install-aggregate') throw new AggregateError([signal.reason, new Error('independent')]);
+        if (mode === 'cancel-install-cleanup') recordCleanupFailure(new Error('independent cleanup'));
+        if (mode !== 'cancel-install-late') throw signal.reason;
+      }
       return {service: {}, provenance: {backend: 'fixture', durable: true},
         async snapshot() { record('snapshot-enter'); if (mode === 'slow-snapshot') await sleep(80);
           return {history: Array.from({length: 800}, (_, index) => ({index, value: 'history'.repeat(20)}))}; },
@@ -61,8 +77,8 @@ serveDemoWorker({...(ceilingFixture ? {shutdownMs: 250, writeDiagnostic: writeDe
         }
       }};
     },
-    async createService() { return {
-      async listen() { record('listen-enter'); if (mode === 'slow-listen') await sleep(80);
+    async createService() { await holdServiceAcquisition('create'); return {
+      async listen() { await holdServiceAcquisition('listen'); record('listen-enter'); if (mode === 'slow-listen') await sleep(80);
         record('listening'); return {host: '127.0.0.1', port: 1234, secure: false}; },
       async close() { record('service-close');
         if (mode === 'ceiling-service-held') await hold();

@@ -88,7 +88,11 @@ export function serveDemoWorker({initialize, endpoint = process, shutdownMs = 10
     lastId = message.id;
     void lifecycle.run(message.command).then(
       (value) => send({id: message.id, ok: true, value}),
-      (error) => { send({id: message.id, ok: false}); fail(error, 'operation'); });
+      (error) => {
+        if (stopping && message.command === 'install' && lifecycle.isInstallStop?.(error)) return;
+        send({id: message.id, ok: false});
+        fail(error, 'operation');
+      });
   });
   // Install signal/error handlers before acquisition and retain late results.
   initialization = (async () => {
