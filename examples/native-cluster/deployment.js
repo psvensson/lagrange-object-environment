@@ -193,6 +193,7 @@ export async function createDevelopmentDeployment(config, {stage = () => {}, lag
       records: (await runtime.images.listRecords(IMAGE)).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
       history: await runtime.images.history(IMAGE, {afterRevision: 0}),
     });
+    if (application) stage('deployment ready');
     return {
       service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
         ...(application ? {textSlotEdit: {objectId: application.objects.text.objectId,

@@ -1,11 +1,12 @@
 // Source-development acceptance uses the same launcher and cohort as the demo.
 // Compile both native artifacts before invoking this file.
 import assert from 'node:assert/strict';
-import {access, readFile, realpath, stat, writeFile} from 'node:fs/promises';
+import {access, realpath, stat, writeFile} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
+import {readInstallProgress} from '../../examples/native-cluster/yaxo-install-progress.js';
 import {parseDemoArguments} from '../../examples/native-cluster/demo-config.js';
 import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
 import {runNativeDemoSession} from '../../examples/native-cluster/launch.js';
@@ -71,14 +72,16 @@ export async function main(args = process.argv.slice(2)) {
       if (controller.signal.aborted) throw controller.signal.reason;
     } catch (error) {
       primary = error;
-      if (options.application === 'yaxo' && context.runDirectory) {
-        const progress = await readFile(join(context.runDirectory, 'evidence', 'yaxo-stage'), 'utf8').catch(() => null);
-        const stages = ['runtime-start', 'image-create', 'graph-install', 'standard image', 'native YAXO import',
-          'tokenizer initialization', 'native parse', 'binding-install'];
-        if (stages.includes(progress)) {
-          phases.push({stage: 'YAXO installation reached ' + progress, elapsedMs: Math.round(performance.now() - started)});
-          process.stderr.write('Last YAXO installation stage: ' + progress + '\n');
+    }
+    if (options.application === 'yaxo' && context.runDirectory) {
+      try {
+        context.applicationInstallation = await readInstallProgress(join(context.runDirectory, 'evidence', 'yaxo-stage'));
+        if (context.applicationInstallation?.length) {
+          process.stderr.write('YAXO first-install phases: ' + JSON.stringify(context.applicationInstallation) + '\n');
         }
+      } catch (error) {
+        primary = primary ? new AggregateError([primary, error], 'Source run and YAXO progress export failed',
+          {cause: primary}) : error;
       }
     }
     if (process.env.OE_SOURCE_EVIDENCE_DIR) {

@@ -1,7 +1,8 @@
 import {writeDemoDiagnostic} from './demo-diagnostics.js';
 // Private owned entry; imports only public Lagrange and Images composition.
 import {readFile} from 'node:fs/promises';
-import {writeFileSync} from 'node:fs';
+import {writeFileSync, renameSync} from 'node:fs';
+import {createInstallProgress} from './yaxo-install-progress.js';
 import {join} from 'node:path';
 import {createDevelopmentDeployment} from './deployment.js';
 import {validateRuntimeSelection} from './runtime-selection.js';
@@ -18,12 +19,15 @@ serveDemoWorker({writeDiagnostic: writeDemoDiagnostic, async initialize() {
   }
   const {createEmbeddedLagrange} = await import(selection.specifier);
   if (typeof createEmbeddedLagrange !== 'function') throw new Error('Public Lagrange runtime factory is unavailable');
+  const recordProgress = createInstallProgress(value => {
+    const progressPath = join(config.evidenceDirectory, 'yaxo-stage');
+    writeFileSync(progressPath + '.next', value, {mode: 0o600});
+    renameSync(progressPath + '.next', progressPath);
+  });
   return createDemoNodeLifecycle({configuration: config.node.configuration,
     role: config.node.role, createRuntime: createEmbeddedLagrange, evidenceDirectory: config.evidenceDirectory,
     createDeployment: (runtime, cleanupFailure) => createDevelopmentDeployment(
       {...config.deployment, selection}, {lagrangeRuntime: runtime, cleanupFailure,
-        ...(config.deployment.application === 'yaxo' ? {stage(name) {
-          writeFileSync(join(config.evidenceDirectory, 'yaxo-stage'), name, {mode: 0o600});
-        }} : {})}),
+        ...(config.deployment.application === 'yaxo' ? {stage: recordProgress} : {})}),
     createService: createImageReadService});
 }});

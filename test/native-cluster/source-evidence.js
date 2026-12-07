@@ -8,6 +8,7 @@ import {isAbsolute, join, resolve} from 'node:path';
 import {createDemoSnapshotReader} from '../../examples/native-cluster/demo-snapshot-evidence.js';
 import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-selection.js';
 import {copyDemoReadinessDetails} from '../../examples/native-cluster/demo-readiness-details.js';
+import {validateInstallProgress} from '../../examples/native-cluster/yaxo-install-progress.js';
 import {copyDemoTopology} from '../../examples/native-cluster/demo-config.js';
 import {SOURCE_DEVELOPMENT_BOUNDS} from '../../examples/native-cluster/demo-limits.js';
 import {DEMO_DIAGNOSTIC_PHASES} from '../../examples/native-cluster/demo-diagnostics.js';
@@ -144,7 +145,7 @@ async function readDiagnostics(runDirectory) {
 }
 
 export async function exportSourceEvidence({directory, runDirectory, selection, provenance,
-  phases = [], failure, failureStage, durationMs}) {
+  phases = [], applicationInstallation, failure, failureStage, durationMs}) {
   if (!isAbsolute(directory)) throw new TypeError('OE_SOURCE_EVIDENCE_DIR must be absolute');
   await mkdir(directory, {recursive: true, mode: 0o700});
   const destination = await lstat(directory);
@@ -198,6 +199,7 @@ export async function exportSourceEvidence({directory, runDirectory, selection, 
     outcome: failure || errors.length ? 'failed' : 'pending', runtimeSelection: identity,
     topology, bounds: {...SOURCE_DEVELOPMENT_BOUNDS},
     startupObservation,
+    ...(applicationInstallation == null ? {} : {applicationInstallation: validateInstallProgress(applicationInstallation)}),
     phases: phases.map(({stage, elapsedMs}) => ({stage: sanitized(stage), elapsedMs})),
     durationMs, failureStage: failure ? sanitized(failureStage) : null,
     failures: sourceFailureRecords(failure), exportFailures: errors.flatMap((error) => sourceFailureRecords(error)).slice(0, 8),
