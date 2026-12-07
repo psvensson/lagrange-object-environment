@@ -123,9 +123,9 @@ export async function openDevelopmentImage(config, {start, stage = () => {}, cle
     const live = await installLiveAcceptance?.({api, runtime, adapter, nonce: config.nonce,
       restrictReader(excludedId) {
         if (excludedId !== null) assert(readableIds.includes(excludedId));
-        const replacement = issueReader(readableIds.filter(id => id !== excludedId));
-        runtime.authority.revoke(authority);
-        authority = replacement;
+        // Each request captures its context at authentication. An already
+        // admitted observation pull must finish under that original context.
+        authority = issueReader(readableIds.filter(id => id !== excludedId));
       }});
     const snapshot = async () => ({
       descriptor: await api.readProjectDescriptor({images: runtime.images, imageId: IMAGE, projectId: PROJECT}),

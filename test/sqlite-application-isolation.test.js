@@ -27,3 +27,30 @@ test('concurrent application reads and writes see only completed SQLite transact
     assert.deepEqual((await db.query('SELECT value FROM counter')).rows.map(row => row.value), [2]);
   } finally { await runtime.stop(); }
 });
+
+test('SQLite shutdown retires admitted work and fences the old application handle across reopening', async () => {
+  const runtime = createSqliteApplicationRuntime();
+  await runtime.start();
+  try {
+    const db = runtime.openApplicationDatabase();
+    let release, entered;
+    const holding = new Promise(resolve => { release = resolve; });
+    const running = new Promise(resolve => { entered = resolve; });
+    const first = db.transaction(async tx => {
+      entered();
+      await holding;
+      await tx.query('CREATE TABLE admitted (value INTEGER)');
+    });
+    await running;
+    const seen = db.query('SELECT value FROM admitted');
+    const stopping = runtime.stop();
+    release();
+    await assert.rejects(db.query('SELECT value FROM admitted'), /closed/);
+    await first;
+    assert.deepEqual((await seen).rows, []);
+    await stopping;
+    await runtime.start();
+    await assert.rejects(db.query('SELECT 1'), /closed/);
+    assert.equal((await runtime.openApplicationDatabase().query('SELECT 1 AS one')).rows[0].one, 1);
+  } finally { await runtime.stop(); }
+});

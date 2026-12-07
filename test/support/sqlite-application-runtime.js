@@ -22,55 +22,63 @@ function createSqliteApplicationRuntime(filename = ':memory:') {
   let applicationDatabase = null;
 
   let tail = Promise.resolve();
-  let accepting = false;
-  function exclusive(operation) {
-    if (!accepting) return Promise.reject(new TypeError('runtime is not started'));
-    const result = tail.then(operation);
-    tail = result.then(() => {}, () => {});
-    return result;
-  }
+  let stopping = null;
 
   return {
     async start() {
-      if (database) throw new TypeError('runtime already started');
-      database = new DatabaseSync(filename);
-      accepting = true;
+      if (stopping) throw new TypeError('runtime is stopping');
+      if (database) return;
+      const opened = new DatabaseSync(filename);
+      database = opened;
+      // The public LagrangeBackend may have both a pull and a write in
+      // flight. Top-level reads and transactions use one committed-state lane.
+      const exclusive = operation => {
+        if (database !== opened || stopping) return Promise.reject(new TypeError('application database is closed'));
+        const result = tail.then(operation);
+        tail = result.then(() => {}, () => {});
+        return result;
+      };
       applicationDatabase = Object.freeze({
         async query(sql, params = []) {
           return exclusive(() => execute(database, sql, params));
         },
-        transaction(work) { return exclusive(async () => {
-          database.exec('BEGIN');
-          let active = true;
-          const transaction = Object.freeze({
-            async query(sql, params = []) {
-              if (!active) throw new TypeError('application transaction is closed');
-              return execute(database, sql, params);
-            },
+        transaction(work) {
+          return exclusive(async () => {
+            database.exec('BEGIN');
+            let active = true;
+            const transaction = Object.freeze({
+              async query(sql, params = []) {
+                if (!active) throw new TypeError('application transaction is closed');
+                return execute(database, sql, params);
+              },
+            });
+            try {
+              const result = await work(transaction);
+              database.exec('COMMIT');
+              return result;
+            } catch (error) {
+              database.exec('ROLLBACK');
+              throw error;
+            } finally {
+              active = false;
+            }
           });
-          try {
-            const result = await work(transaction);
-            database.exec('COMMIT');
-            return result;
-          } catch (error) {
-            database.exec('ROLLBACK');
-            throw error;
-          } finally {
-            active = false;
-          }
-        }); },
+        },
       });
     },
     openApplicationDatabase() {
       if (!applicationDatabase) throw new TypeError('runtime is not started');
       return applicationDatabase;
     },
-    async stop() {
-      accepting = false;
-      await tail;
-      database?.close();
-      database = null;
-      applicationDatabase = null;
+    stop() {
+      if (!stopping) {
+        applicationDatabase = null;
+        stopping = tail.then(() => {
+          database?.close();
+          database = null;
+        }).finally(() => { stopping = null; });
+      }
+      return stopping;
     },
     listTables() {
       if (!database) throw new TypeError('runtime is not started');
