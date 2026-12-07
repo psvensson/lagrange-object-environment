@@ -20,9 +20,14 @@ function sourceHostId(value) {
   return value;
 }
 
+export function assertDemoModes({live, application}) {
+  if (live && application !== undefined) throw new TypeError('Choose either --live or --application yaxo');
+}
+
 export function parseDemoArguments(args) {
   const {values} = parseArgs({args, options: {
     help: {type: 'boolean', short: 'h'},
+    live: {type: 'boolean'},
     'images-checkout': {type: 'string'},
     'native-binary': {type: 'string'},
     'data-parent': {type: 'string'},
@@ -34,13 +39,14 @@ export function parseDemoArguments(args) {
   if (!values['images-checkout'] || !values['native-binary']) {
     throw new TypeError('--images-checkout and --native-binary are required');
   }
+  assertDemoModes(values);
   const source = Object.hasOwn(values, 'lagrange-checkout');
   if (source && !values['lagrange-checkout']) throw new TypeError('--lagrange-checkout must name a source checkout');
   if (Object.hasOwn(values, 'application') && (values.application !== 'yaxo' || !source)) {
     throw new TypeError('--application yaxo requires --lagrange-checkout');
   }
   if (!source && Object.hasOwn(values, 'host-id')) throw new TypeError('--host-id requires --lagrange-checkout');
-  return Object.freeze({help: false,
+  return Object.freeze({help: false, ...(values.live ? {live: true} : {}),
     imagesCheckout: resolve(values['images-checkout']),
     nativeBinary: resolve(values['native-binary']),
     dataParent: values['data-parent'] ? resolve(values['data-parent']) : null,

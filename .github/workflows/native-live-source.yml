@@ -1,0 +1,94 @@
+name: Native live source acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+jobs:
+  live-source-gtk:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[run-native-live-source]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lagrange-object-environment
+      - uses: actions/checkout@v5
+        with:
+          repository: psvensson/lagrange
+          ref: ea27d5847bce68e8340e3456b23fdf1d6e1662f4
+          path: lagrange-source
+      - uses: actions/checkout@v5
+        with:
+          repository: psvensson/lagrange-images
+          ref: dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7
+          path: lagrange-images
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.98.0'
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libudev-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev mesa-vulkan-drivers libgl1-mesa-dri \
+            libgtk-4-dev xvfb
+      - name: Install locked source dependencies
+        working-directory: lagrange-source
+        run: npm ci --no-audit --no-fund
+      - name: Prove the published package is absent from the demo
+        working-directory: lagrange-object-environment
+        run: |
+          node --input-type=module -e '
+            import {createRequire} from "node:module";
+            import {resolve} from "node:path";
+            const require = createRequire(resolve("examples/native-cluster/package.json"));
+            try {
+              require.resolve("lagrange-server/package.json");
+              throw new Error("Source acceptance must not depend on the published package");
+            } catch (error) {
+              if (error.code !== "MODULE_NOT_FOUND") throw error;
+            }
+          '
+      - name: Compile native artifacts before starting source processes
+        working-directory: lagrange-object-environment
+        run: |
+          cargo build --manifest-path hosts/linux/Cargo.toml --locked --bin lagrange-host-linux
+          set -o pipefail
+          cargo test --manifest-path hosts/linux/Cargo.toml --locked \
+            --test native_live_observation --no-run --message-format=json | \
+            node test/native-cluster/test-executable.js native_live_observation > "$RUNNER_TEMP/live-action-path"
+      - name: Live source executable and mapped GTK updates
+        timeout-minutes: 18
+        working-directory: lagrange-object-environment
+        env:
+          OE_SOURCE_EVIDENCE_DIR: ${{ runner.temp }}/native-live-source-evidence
+        # Local research: one physical host, three explicitly modeled host IDs
+        # and guarded processes. The actual hostname is recorded separately.
+        # Fixed source startup600s includes mapped CLI; total900s reserves15s
+        # for closure. Source success does not accept the published package.
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-source.js \
+            "$(cat "$RUNNER_TEMP/live-action-path")" --live \
+            --lagrange-checkout "$GITHUB_WORKSPACE/lagrange-source" \
+            --host-id "$(hostname)" \
+            --images-checkout "$GITHUB_WORKSPACE/lagrange-images" \
+            --native-binary "$GITHUB_WORKSPACE/lagrange-object-environment/hosts/linux/target/debug/lagrange-host-linux"
+      - name: Retain bounded source evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-live-source-evidence-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-live-source-evidence/manifest.json
+            ${{ runner.temp }}/native-live-source-evidence/diagnostics.json
+            ${{ runner.temp }}/native-live-source-evidence/receipts.json
+            ${{ runner.temp }}/native-live-source-evidence/snapshot-1.json
+            ${{ runner.temp }}/native-live-source-evidence/snapshot-2.json
+          if-no-files-found: error
+          retention-days: 7

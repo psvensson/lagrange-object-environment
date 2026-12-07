@@ -276,6 +276,10 @@ impl LinuxRendererAdapter {
         Ok(())
     }
 
+    pub(crate) fn attached_epoch(&self, handle: &str) -> Result<u64, String> {
+        Ok(self.require_live(handle, "attachPresentation")?.epoch)
+    }
+
     pub fn realization_is_current(&self, event: &RealizedIntent) -> bool {
         self.surfaces
             .get(&event.surface_handle)

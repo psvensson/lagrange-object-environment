@@ -60,17 +60,47 @@ async function collectionBridgeIds({images, api, objects}) {
   return ids;
 }
 
-export async function createDevelopmentDeployment(config, {stage: report = () => {}, lagrangeRuntime = null,
-  cleanupFailure = () => {}, signal} = {}) {
-  const stage = name => { signal?.throwIfAborted(); report(name); };
+export async function createDevelopmentDeployment(config, {stage, lagrangeRuntime = null,
+  cleanupFailure = () => {}, installLiveAcceptance, signal} = {}) {
   signal?.throwIfAborted();
-  const expected = await credential(config.credentialFile);
   const selection = config.selection === undefined
     ? await admitRuntimeSelection({}) : validateRuntimeSelection(config.selection);
   const editable = config.application === 'yaxo';
   if ((config.application !== undefined && !editable) || (editable && selection.kind !== 'source-development')) {
     throw new TypeError('The YAXO application requires the qualified source runtime');
   }
+  // A local demo worker may transfer its already-started seed into the public
+  // Images backend. That backend owns closure; the worker retains a raw-handle
+  // safety net for failures before a deployment can be returned.
+  const start = api => {
+    const ports = [config.restPort, config.adminPort, config.transportPort];
+    assert(ports.every((port) => Number.isSafeInteger(port) && port > 0 && port <= 65535));
+    assert.equal(new Set(ports).size, 3);
+    return api.createRuntime({backend: lagrangeRuntime
+      ? {instance: new api.LagrangeBackend({runtime: lagrangeRuntime})}
+      : {
+      mode: 'lagrange', lagrangeSpecifier: selection.specifier,
+      configuration: {
+        logging: {level: 'error', prettyPrint: false},
+        node: {id: '550e8400-e29b-41d4-a716-446655440036', restApiPort: config.restPort, wsPort: config.transportPort},
+        admin: {websocketPort: config.adminPort},
+        messageGroup: {replicaCount: 3}, partition: {defaultReplicaCount: 3},
+        storage: {dataDir: config.dataDir}, worker: {maxThreads: 2, minThreads: 2},
+      },
+    }});
+  };
+  return openDevelopmentImage(config, {start, stage, cleanupFailure, installLiveAcceptance, signal,
+    provenance: {lagrangeVersion: selection.version, lagrangeRevision: selection.revision,
+      expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection}});
+}
+
+// C3's explicit runtime factory keeps SQLite and source-cohort identity distinct.
+export async function openDevelopmentImage(config, {start, stage: report = () => {}, cleanupFailure = () => {}, installLiveAcceptance, provenance, signal}) {
+  const stage = name => { signal?.throwIfAborted(); report(name); };
+  signal?.throwIfAborted();
+  const expected = await credential(config.credentialFile);
+  const editable = config.application === 'yaxo';
+  if (editable && installLiveAcceptance) throw new TypeError('Choose one acceptance application');
   const editorCredential = editable ? await credential(config.editorCredentialFile) : null;
   if (editorCredential && timingSafeEqual(editorCredential, expected)) {
     throw new TypeError('The editor requires a distinct credential');
@@ -80,25 +110,8 @@ export async function createDevelopmentDeployment(config, {stage: report = () =>
   const manifest = JSON.parse(await readFile(new URL('package.json', imagesRoot), 'utf8'));
   assert.equal(typeof manifest.exports?.['./graph'], 'string', 'Public Images graph entry is required');
   const graph = await import(new URL(manifest.exports['./graph'], imagesRoot).href);
-  const ports = [config.restPort, config.adminPort, config.transportPort];
-  assert(ports.every((port) => Number.isSafeInteger(port) && port > 0 && port <= 65535));
-  assert.equal(new Set(ports).size, 3);
   stage('runtime-start');
-  // A local demo worker may transfer its already-started seed into the public
-  // Images backend. That backend owns closure; the worker retains a raw-handle
-  // safety net for failures before a deployment can be returned.
-  const runtime = await api.createRuntime({backend: lagrangeRuntime
-    ? {instance: new api.LagrangeBackend({runtime: lagrangeRuntime})}
-    : {
-    mode: 'lagrange', lagrangeSpecifier: selection.specifier,
-    configuration: {
-      logging: {level: 'error', prettyPrint: false},
-      node: {id: '550e8400-e29b-41d4-a716-446655440036', restApiPort: config.restPort, wsPort: config.transportPort},
-      admin: {websocketPort: config.adminPort},
-      messageGroup: {replicaCount: 3}, partition: {defaultReplicaCount: 3},
-      storage: {dataDir: config.dataDir}, worker: {maxThreads: 2, minThreads: 2},
-    },
-  }});
+  const runtime = await start(api);
   try {
     assert.equal(runtime.backend.kind, 'lagrange');
     assert.equal(runtime.backend.durable, true);
@@ -167,17 +180,22 @@ export async function createDevelopmentDeployment(config, {stage: report = () =>
       }
       readableIds.push(...await collectionBridgeIds({api, images: runtime.images, objects: application.objects}));
     }
-    const readGrants = [...new Set(readableIds)].map(id => ({
+    const readGrants = ids => [...new Set(ids)].map(id => ({
       operation: 'object/read', resource: api.objectResource(IMAGE, id),
     }));
-    const contexts = new Map([['development-operator',
-      runtime.authority.issue({principal: 'development-operator', grants: readGrants})]]);
+    const issueReader = ids => runtime.authority.issue({principal: 'development-operator', grants: readGrants(ids)});
+    const contexts = new Map([['development-operator', issueReader(readableIds)]]);
     if (application) {
       contexts.set('development-editor', runtime.authority.issue({principal: 'development-editor',
-        grants: [...readGrants, {operation: 'object/write',
+        grants: [...readGrants(readableIds), {operation: 'object/write',
           resource: api.objectResource(IMAGE, application.objects.text.objectId)}]}));
     }
     const adapter = createImageClientAdapter({...api, ...runtime});
+    const live = await installLiveAcceptance?.({api, runtime, adapter, nonce: config.nonce,
+      restrictReader(excludedId) {
+        if (excludedId !== null) assert(readableIds.includes(excludedId));
+        contexts.set('development-operator', issueReader(readableIds.filter(id => id !== excludedId)));
+      }});
     async function applicationSnapshot() {
       const records = {};
       for (const [name, ref] of Object.entries(application.objects)) {
@@ -200,7 +218,7 @@ export async function createDevelopmentDeployment(config, {stage: report = () =>
     });
     if (application) stage('deployment ready');
     return {
-      service: {adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
+      service: {adapter: live?.viewerAdapter ?? adapter, imageId: IMAGE, objectReadBlockId: BLOCK, observationBlockId: OBSERVATION_BLOCK,
         ...(application ? {textSlotEdit: {objectId: application.objects.text.objectId,
           blockId: application.mutationBlock.objectId}} : {}),
         authenticateRequest(request) {
@@ -212,9 +230,8 @@ export async function createDevelopmentDeployment(config, {stage: report = () =>
         authorityForIdentity: identity => contexts.get(identity) ?? null,
         principalForAuthority: (context) => runtime.authority.principalOf(context),
       },
-      provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable,
-        lagrangeVersion: selection.version, lagrangeRevision: selection.revision,
-        expectedImagesRevision: selection.imagesRevision, runtimeSelection: selection},
+      provenance: {backend: runtime.backend.kind, durable: runtime.backend.durable, ...provenance},
+      ...(live ? {liveAcceptance: live.control} : {}),
       snapshot,
       // Trusted in-process test seam only; never exposed over HTTP.
       revoke: () => runtime.authority.revoke(contexts.get('development-operator')),

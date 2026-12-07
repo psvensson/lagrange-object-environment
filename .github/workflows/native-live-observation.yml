@@ -1,0 +1,47 @@
+name: Native live observation
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sqlite-network-gtk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lagrange-object-environment
+      - uses: actions/checkout@v5
+        with:
+          repository: psvensson/lagrange-images
+          ref: dc4266c664002e69ad5ca0b67dd0b7f094c8d8e7
+          path: lagrange-images
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.98.0'
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libudev-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev mesa-vulkan-drivers libgl1-mesa-dri libgtk-4-dev xvfb
+      - name: Compile the native live action
+        working-directory: lagrange-object-environment
+        run: |
+          set -o pipefail
+          cargo test --manifest-path hosts/linux/Cargo.toml --locked \
+            --test native_live_observation --no-run --message-format=json | \
+            node test/native-cluster/test-executable.js native_live_observation > "$RUNNER_TEMP/live-action-path"
+      - name: Real Images SQLite network and GTK
+        working-directory: lagrange-object-environment
+        timeout-minutes: 5
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" node test/native-cluster/run-live-sqlite.js \
+            "$(cat "$RUNNER_TEMP/live-action-path")" "$GITHUB_WORKSPACE/lagrange-images/src/runtime.js"

@@ -205,7 +205,7 @@ A true push/subscribe feed would be an image-level addition. Per ADR 0002 that i
 
 Slice A proves the binding, authenticated transport and bounded lease mechanics.
 B1 adopts the lease in ThemeResolver and browser Session Theme composition.
-ProjectBrowser anchors before its first authorized browse and rereads on visible changes. EnvironmentShell anchors before observing the selected inspector. Native Session composition and live GTK updates require independent verification or real source-cluster observation.
+ProjectBrowser anchors before its first authorized browse and rereads on visible changes. EnvironmentShell anchors before observing the selected inspector. The explicit v2 native viewer composes both with the Session Theme attempt. Live GTK behavior and real source-cluster observation have separate proofs.
 
 ## Alternatives considered
 

@@ -11,6 +11,8 @@ import {IMAGE, PROJECT} from '../../examples/native-cluster/deployment.js';
 import {validateRuntimeSelection} from '../../examples/native-cluster/runtime-selection.js';
 import {DEMO_CLEANUP_MS} from '../../examples/native-cluster/demo-limits.js';
 import {ownedProcess} from './process-owner.js';
+import {nativeDemoViewerArgs} from '../../examples/native-cluster/launch.js';
+import {assertLiveDelta, runLiveAction, startLiveAction} from './live-gtk-journey.js';
 
 const CLEAN = Object.freeze({code: 0, signal: null, killed: false, error: null});
 const clean = (status) => status && status.code === 0 && !status.signal && !status.killed && !status.error;
@@ -71,7 +73,7 @@ async function verifyUnauthenticated(endpoint, deadline, signal, fetchImpl, now)
 }
 
 export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testBinary,
-  credentialFile, editorCredentialFile, application, runDirectory, selection, seedControl, deadline,
+  credentialFile, editorCredentialFile, application, runDirectory, selection, seedControl, deadline, live = false,
   startNative = startDemoProcess, startAction = ownedProcess, fetchImpl = globalThis.fetch,
   makeReader = createDemoSnapshotReader, writeMarker = writeFile,
   now = () => performance.now(), onStage = () => {}}) {
@@ -171,6 +173,53 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
       error} : {...CLEAN});
   }
 
+  async function staticActions(baseline) {
+    phase('native-actions');
+    const revoked = join(runDirectory, 'revoked');
+    action = startAction(testBinary,
+      ['--ignored', '--exact', 'real_cluster_native_navigation', '--nocapture', '--test-threads=1'],
+      {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C',
+        OE_CLUSTER_ORACLE: baseline.path, OE_CLUSTER_ENDPOINT: endpoint,
+        OE_CLUSTER_CREDENTIAL: credentialFile, OE_CLUSTER_REVOKED: revoked}});
+    if (stopping || firstFailure) void closeAction();
+    Promise.resolve(action.exit).then((status) => {
+      actionStatus = status;
+      if (!clean(status) || !actionMayExit) fail(new Error('Native action child exited before successful completion',
+        {cause: status?.error}));
+    }, fail);
+    guard();
+    const navigationDeadline = stageDeadline(80_000);
+    const revokeMarker = await wait(action.until(({stdout, exited, status}) => {
+      const marker = markerCounts(stdout, 'NATIVE_CLUSTER_REVOKE');
+      return (marker.complete > 0 || marker.occurrences > 1) && {exited, status, marker};
+    },
+    Math.max(1, navigationDeadline - now()), 'native navigation'), navigationDeadline, 'Native navigation');
+    assert.deepEqual(revokeMarker.marker, {complete: 1, occurrences: 1}, 'Exactly one native revoke marker is required');
+    if (revokeMarker.exited || actionStatus) throw new Error('Native action exited before revocation');
+    phase('authority-revocation');
+    const revokeDeadline = stageDeadline(5_000);
+    const revokedReply = await wait(seedControl.revoke(revokeDeadline), revokeDeadline, 'Authority revocation');
+    assert.deepEqual(revokedReply, {revoked: true}, 'Private seed revocation must acknowledge completion');
+    guard();
+    actionMayExit = true;
+    await wait(writeMarker(revoked, 'revoked\n', {flag: 'wx', mode: 0o600}),
+      semanticDeadline, 'Revocation marker');
+    phase('native-revoked');
+    const exitDeadline = stageDeadline(40_000);
+    const outcome = await wait(action.until(({stdout, exited, status}) => exited &&
+      {status, passed: markerCounts(stdout, 'NATIVE_CLUSTER_ACTIONS_PASSED'),
+        revoked: markerCounts(stdout, 'NATIVE_CLUSTER_REVOKE')},
+    Math.max(1, exitDeadline - now()), 'native revocation and teardown'), exitDeadline, 'Native action closure');
+    assert(clean(outcome.status), 'Native action child must close successfully without an error or signal');
+    assert.deepEqual(outcome.passed, {complete: 1, occurrences: 1},
+      'Native action child must report exactly one NATIVE_CLUSTER_ACTIONS_PASSED');
+    assert.deepEqual(outcome.revoked, {complete: 1, occurrences: 1},
+      'Native action child must report exactly one NATIVE_CLUSTER_REVOKE');
+    const exit = await wait(action.exit, exitDeadline, 'Native action stdio closure');
+    assert(clean(exit), 'Native action process and stdio must close successfully');
+    await wait(closeAction(), semanticDeadline, 'Native action owner closure');
+  }
+
   async function run(startupDeadline) {
     try {
       validateRuntimeSelection(selection);
@@ -191,8 +240,7 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
       phase('native-cli');
       const cliDeadline = stageDeadline(20_000, startupDeadline);
       cli = startNative({file: nativeBinary,
-        args: ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT,
-          '--credential-file', credentialFile, '--member', application === 'yaxo' ? 'application/text' : 'root'],
+        args: nativeDemoViewerArgs({endpoint, credentialFile, application, live}),
         label: 'native-client', logFile: join(runDirectory, 'native-client.log'), onFailure: fail,
         options: {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C'}}});
       if (stopping || firstFailure) void closeCli();
@@ -219,50 +267,25 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
         semanticComplete = true;
         return;
       }
-      phase('native-actions');
-      const revoked = join(runDirectory, 'revoked');
-      action = startAction(testBinary,
-        ['--ignored', '--exact', 'real_cluster_native_navigation', '--nocapture', '--test-threads=1'],
-        {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C',
-          OE_CLUSTER_ORACLE: baseline.path, OE_CLUSTER_ENDPOINT: endpoint,
-          OE_CLUSTER_CREDENTIAL: credentialFile, OE_CLUSTER_REVOKED: revoked}});
-      if (stopping || firstFailure) void closeAction();
-      Promise.resolve(action.exit).then((status) => {
-        actionStatus = status;
-        if (!clean(status) || !actionMayExit) fail(new Error('Native action child exited before successful completion',
-          {cause: status?.error}));
-      }, fail);
-      guard();
-      const navigationDeadline = stageDeadline(80_000);
-      const revokeMarker = await wait(action.until(({stdout, exited, status}) => {
-        const marker = markerCounts(stdout, 'NATIVE_CLUSTER_REVOKE');
-        return (marker.complete > 0 || marker.occurrences > 1) && {exited, status, marker};
-      },
-      Math.max(1, navigationDeadline - now()), 'native navigation'), navigationDeadline, 'Native navigation');
-      assert.deepEqual(revokeMarker.marker, {complete: 1, occurrences: 1}, 'Exactly one native revoke marker is required');
-      if (revokeMarker.exited || actionStatus) throw new Error('Native action exited before revocation');
-      phase('authority-revocation');
-      const revokeDeadline = stageDeadline(5_000);
-      const revokedReply = await wait(seedControl.revoke(revokeDeadline), revokeDeadline, 'Authority revocation');
-      assert.deepEqual(revokedReply, {revoked: true}, 'Private seed revocation must acknowledge completion');
-      guard();
-      actionMayExit = true;
-      await wait(writeMarker(revoked, 'revoked\n', {flag: 'wx', mode: 0o600}),
-        semanticDeadline, 'Revocation marker');
-      phase('native-revoked');
-      const exitDeadline = stageDeadline(40_000);
-      const outcome = await wait(action.until(({stdout, exited, status}) => exited &&
-        {status, passed: markerCounts(stdout, 'NATIVE_CLUSTER_ACTIONS_PASSED'),
-          revoked: markerCounts(stdout, 'NATIVE_CLUSTER_REVOKE')},
-      Math.max(1, exitDeadline - now()), 'native revocation and teardown'), exitDeadline, 'Native action closure');
-      assert(clean(outcome.status), 'Native action child must close successfully without an error or signal');
-      assert.deepEqual(outcome.passed, {complete: 1, occurrences: 1},
-        'Native action child must report exactly one NATIVE_CLUSTER_ACTIONS_PASSED');
-      assert.deepEqual(outcome.revoked, {complete: 1, occurrences: 1},
-        'Native action child must report exactly one NATIVE_CLUSTER_REVOKE');
-      const exit = await wait(action.exit, exitDeadline, 'Native action stdio closure');
-      assert(clean(exit), 'Native action process and stdio must close successfully');
-      await wait(closeAction(), semanticDeadline, 'Native action owner closure');
+      if (live) {
+        phase('native-live-observation');
+        action = startLiveAction({testBinary, endpoint, credentialFile, runDirectory, oracle: baseline.path, startAction});
+        if (stopping || firstFailure) void closeAction();
+        guard();
+        const control = {};
+        for (const name of ['update', 'restrict', 'restore']) {
+          control[name] = async end => {
+            phase('live-writer-' + name);
+            const receipt = await wait(seedControl[name](end), end, 'Live writer ' + name);
+            assert.deepEqual(receipt, {phase: name});
+          };
+        }
+        await wait(runLiveAction({action, runDirectory, control, deadline: semanticDeadline,
+          signal: controller.signal, writeMarker}), semanticDeadline, 'Mapped live GTK updates and closure');
+        await wait(closeAction(), semanticDeadline, 'Live native action owner closure');
+      } else {
+        await staticActions(baseline);
+      }
 
       phase('after-snapshot');
       const afterDeadline = stageDeadline(30_000);
@@ -270,7 +293,8 @@ export function createNativeAcceptance({endpoint, onFailure, nativeBinary, testB
       assertProvenance(afterReceipt.provenance, selection);
       const after = await wait(reader.read(afterReceipt), afterDeadline, 'Independent evidence read');
       phase('after-read', afterReceipt);
-      assert.deepEqual(after.snapshot, baseline.snapshot,
+      if (live) assertLiveDelta(baseline.snapshot, after.snapshot);
+      else assert.deepEqual(after.snapshot, baseline.snapshot,
         'Native reads, refusals and revocation must preserve the complete records and history');
       phase('after-verified', afterReceipt);
       semanticComplete = true;

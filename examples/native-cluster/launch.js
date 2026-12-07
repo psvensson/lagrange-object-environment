@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {randomBytes, randomUUID} from 'node:crypto';
 import {createServer} from 'node:net';
 import {performance} from 'node:perf_hooks';
-import {parseDemoArguments, verifyDemoPrerequisites, createDemoTopology,
+import {parseDemoArguments, assertDemoModes, verifyDemoPrerequisites, createDemoTopology,
   demoNodeProcessOptions} from './demo-config.js';
 import {startDemoProcess} from './demo-process.js';
 import {runDemoCohort} from './demo-cohort.js';
@@ -18,7 +18,7 @@ import {createDemoProgress} from './demo-progress.js';
 import {IMAGE, PROJECT} from './deployment.js';
 
 const HELP = `Usage: npm run demo:native -- --images-checkout PATH --native-binary PATH [--data-parent PATH]
-       [--lagrange-checkout PATH --host-id NAME [--application yaxo]]
+       [--lagrange-checkout PATH --host-id NAME] [--live | --application yaxo]
 
 Starts three isolated local Lagrange processes, installs a demonstration image,
 and opens the native Project/inspector. Requires the admitted clean Images
@@ -28,6 +28,7 @@ revision with three modeled host identities on one actual host; --host-id names
 that physical machine. --application yaxo selects an experimental fresh install
 with a fixed 40-minute startup limit. Otherwise the default source browse
 startup limit is 10 minutes. Omit --lagrange-checkout to use the published package.
+Pass --live to observe changes in the open native viewer.
 Each run gets a new private directory; existing data is never replaced.
 Closing the window or pressing Ctrl-C stops the owned process groups.
 The current published 0.4.0 startup defect still blocks package acceptance.
@@ -48,10 +49,13 @@ async function reservePorts() {
   }
 }
 
-function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile, application, runDirectory}) {
-  return startDemoProcess({file: nativeBinary,
-    args: ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT,
-      '--credential-file', credentialFile, '--member', application === 'yaxo' ? 'application/text' : 'root'],
+export function nativeDemoViewerArgs({endpoint, credentialFile, application, live}) {
+  return ['view', '--endpoint', endpoint, '--image', IMAGE, '--project', PROJECT, '--credential-file',
+    credentialFile, '--member', application === 'yaxo' ? 'application/text' : 'root', ...(live ? ['--live'] : [])];
+}
+
+function defaultNativeClient({onFailure, nativeBinary, runDirectory, ...viewer}) {
+  return startDemoProcess({file: nativeBinary, args: nativeDemoViewerArgs(viewer),
     label: 'native-client', logFile: join(runDirectory, 'native-client.log'), onFailure,
     options: {cwd: runDirectory, env: {...process.env, LC_ALL: 'C', LC_NUMERIC: 'C'}}});
 }
@@ -61,7 +65,8 @@ function defaultNativeClient({endpoint, onFailure, nativeBinary, credentialFile,
 // and the two private seed controls; no worker or raw runtime escapes.
 export async function runNativeDemoSession(options, {signal = new AbortController().signal,
   createNativeClient = defaultNativeClient, onStage = (stage) => process.stdout.write(stage + '\n'),
-  acceptanceDeadline, verifyPrerequisites = verifyDemoPrerequisites, runCohort = runDemoCohort} = {}) {
+  liveAcceptance = false, acceptanceDeadline, verifyPrerequisites = verifyDemoPrerequisites, runCohort = runDemoCohort} = {}) {
+  assertDemoModes(options);
   if (process.platform !== 'linux') throw new Error('This demo requires the native Linux host');
   const started = performance.now();
   let credentialFile, editorCredentialFile, shutdownCeiling, primary, runDirectory, provenance, selection;
@@ -75,6 +80,9 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     guard();
     const prerequisites = await verifyPrerequisites(options); guard();
     selection = prerequisites.selection;
+    if (liveAcceptance && (!options.live || options.application !== undefined || selection.kind !== 'source-development')) {
+      throw new TypeError('Private live acceptance requires a live source development session');
+    }
     onStage('Runtime prerequisites admitted', {selection}); guard();
     await verifyDemoGuardian(); guard();
     runDirectory = await mkdtemp(join(prerequisites.dataParent ?? tmpdir(), 'oe-native-demo-'));
@@ -97,7 +105,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
     for (const node of nodes) {
       guard();
       const config = {node, selection, evidenceDirectory,
-        deployment: {selection, credentialFile,
+        deployment: {selection, credentialFile, ...(liveAcceptance && node.role === 'seed' ? {liveAcceptance:true} : {}),
           ...(editorCredentialFile && node.index === 0 ? {application: options.application, editorCredentialFile} : {}),
           imagesRuntime: prerequisites.imagesRuntime,
           restPort: ports[0], adminPort: ports[1], transportPort: ports[2],
@@ -116,14 +124,21 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       {flag: 'wx', mode: 0o600}); guard();
     onStage('Prepared native demo cohort', {runDirectory, selection, provenance}); guard();
     let seedOwner;
+    function seedRequest(command, deadline) {
+      if (!seedOwner) throw new Error('The seed owner has not been acquired');
+      return seedOwner.request(command, deadline);
+    }
     const seedControl = Object.freeze({
+      ...(liveAcceptance ? {
+        update: deadline => seedRequest('live-update', deadline),
+        restrict: deadline => seedRequest('live-restrict', deadline),
+        restore: deadline => seedRequest('live-restore', deadline),
+      } : {}),
       snapshot(deadline) {
-        if (!seedOwner) throw new Error('The seed owner has not been acquired');
-        return seedOwner.request('snapshot', deadline);
+        return seedRequest('snapshot', deadline);
       },
       revoke(deadline) {
-        if (!seedOwner) throw new Error('The seed owner has not been acquired');
-        return seedOwner.request('revoke', deadline);
+        return seedRequest('revoke', deadline);
       },
     });
     await runCohort({nodes, startupMs, signal,
@@ -153,7 +168,7 @@ export async function runNativeDemoSession(options, {signal = new AbortControlle
       },
       startNative(endpoint, onFailure) {
         return createNativeClient({endpoint, onFailure, nativeBinary: prerequisites.nativeBinary,
-          credentialFile, runDirectory, selection, seedControl,
+          credentialFile, runDirectory, selection, seedControl, ...(options.live ? {live:true} : {}),
           ...(editorCredentialFile ? {application: options.application, editorCredentialFile} : {})});
       },
     });

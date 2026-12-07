@@ -118,6 +118,9 @@ async function whileFollowing(signal, operation) {
   }
 }
 
+const recoverableSelectedReceipts = new WeakSet();
+export const selectedFollowCanRecover = attempt => recoverableSelectedReceipts.has(attempt.done);
+
 function createEnvironmentShell({navigator, selectionModel, compositor, writableSlots = []}) {
   if (!navigator || typeof navigator.navigate !== 'function') {
     throw new TypeError('createEnvironmentShell requires an ObjectNavigator (navigate)');
@@ -292,7 +295,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       if (signal && (presentation.subject?.objectId !== ref.objectId || presentation.subject.imageId !== ref.imageId)) {
         throw new Error('Selected observation reread returned a different subject');
       }
-      const context = {...(presentation.context ?? {}), writable};
+      const context = {...(presentation.context ?? {}), writable: result.writableSlots ?? writable};
       const descriptor = toDescriptor({...presentation, context});
       // The old display may be edited while the read waits, but never while a
       // replacement attach is outstanding. A stale completion cannot revive it.
@@ -337,7 +340,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
           viewDescriptor: descriptorFor(NAVIGATOR_VIEW_ID),
           presentationDescriptor: toDescriptor(rootPresentation, {kind: 'navigator'}),
         });
-        const context = {...(rootPresentation.context ?? {}), writable};
+        const context = {...(rootPresentation.context ?? {}), writable: result.writableSlots ?? writable};
         const descriptor = toDescriptor({...rootPresentation, context});
         await compositor.openView({
           viewId: INSPECTOR_VIEW_ID,
@@ -408,7 +411,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
 
     const controller = new AbortController();
     const owned = controller.signal;
-    let lease, leaseDone, leaseRetirement, reporting, resumeStartup;
+    let lease, leaseDone, leaseRetirement, reporting, resumeStartup, failedWhileActive = false;
     const drains = new Set();
     const errors = [];
     let acceptReady, rejectReady;
@@ -443,8 +446,10 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
     function stop() { fence(FOLLOW_STOPPED); return done; }
     function externalAbort() { stop(); }
     function failed(error) {
+      if (owned.aborted && compositor.refusedByDestruction?.(error)) return;
       errors.push(error);
       if (owned.aborted) return;
+      failedWhileActive = true;
       fence(error);
       if (onError) {
         try { reporting = Promise.resolve(onError(error)); }
@@ -566,6 +571,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       await leaseRetirement?.catch(() => {});
       await Promise.all(drains);
       try { await reporting; } catch (error) { errors.push(error); }
+      if (failedWhileActive && errors.length === 1) recoverableSelectedReceipts.add(done);
       if (errors.length === 1) throw errors[0];
       if (errors.length) throw new AggregateError(errors, 'Selected observation failed', {cause: errors[0]});
     }
@@ -1215,11 +1221,15 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
       }
       submits.set(normalized.viewId, normalized);
     }
-    return adapter.onIntent((intent, surfaceHandle) => {
+    return adapter.onIntent((intent, surfaceHandle, realizationIsCurrent) => {
       const kind = intent?.kind;
       if (kind !== 'activate-item' && kind !== 'edit-field' && kind !== 'submit-input') return;
       // The Compositor is the sole authority for the emitted handle -> live view.
-      const view = compositor.viewForSurfaceHandle(surfaceHandle);
+      const currentView = () => {
+        const view = compositor.viewForSurfaceHandle(surfaceHandle);
+        return view && (!realizationIsCurrent || realizationIsCurrent(view.presentationDescriptor)) ? view : null;
+      };
+      const view = currentView();
       if (!view) return; // stale/dead handle: ignored before any binding is consulted
       if (kind === 'activate-item') {
         const binding = activations.get(view.viewId);
@@ -1229,7 +1239,7 @@ function createEnvironmentShell({navigator, selectionModel, compositor, writable
         // it. Reported EXACTLY ONCE, and a throwing reporter is swallowed rather
         // than starting a second reporting loop. Without the hook the historical
         // best-effort swallow is preserved, so existing callers are unchanged.
-        return activateOnView({view, currentView: () => compositor.viewForSurfaceHandle(surfaceHandle),
+        return activateOnView({view, currentView,
           binding, key: intent.key, authority, readBlockId}).catch((error) => {
           if (!onActivateError) return;
           try {

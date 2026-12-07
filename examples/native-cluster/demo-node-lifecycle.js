@@ -83,6 +83,14 @@ export function createDemoNodeLifecycle({configuration, role, createRuntime,
       state = 'serving';
       return address;
     }
+    if (['live-update', 'live-restrict', 'live-restore'].includes(command)) {
+      requireState('serving');
+      if (role !== 'seed' || !deployment.liveAcceptance) throw new Error('Live acceptance writer is unavailable');
+      const phase = command.slice('live-'.length);
+      await deployment.liveAcceptance[phase]();
+      if (stopping) throw new Error('Demo node stopping');
+      return {phase};
+    }
     if (command === 'snapshot' || command === 'revoke') {
       requireState('serving');
       if (role !== 'seed') throw new Error('Only the seed accepts private acceptance controls');

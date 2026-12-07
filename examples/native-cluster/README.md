@@ -63,6 +63,15 @@ startup limit expired. Two earlier runs reached tokenizer initialization by
 that limit. The `fresh-yaxo-first-install` evidence manifest identifies the
 selected workload, its actual timing and the phases reached.
 
+A subsequent fresh install on three source processes reached deployment
+readiness in 970 seconds from seed setup. The native window mapped, the
+authenticated network edit passed, and the cohort closed in 1.18 seconds.
+The full run took 16 minutes 59 seconds. Tokenizer initialization took
+422 seconds. [Source acceptance run](https://github.com/psvensson/lagrange-object-environment/actions/runs/47766754275/job/146453591139)
+
+Use one launcher mode per run. `--live` opens the ordinary live Project.
+`--application yaxo` installs the parsed application in a fresh image.
+
 ## Runtime choices
 
 The launcher admits one explicit identity pair, defined by
@@ -325,3 +334,25 @@ with a private `credentialFile`, the pinned public Images `imagesRuntime` URL,
 unused `dataDir`, distinct `restPort`/`adminPort`/`transportPort`, and a label
 `nonce`. Its default selection remains the published package. It provisions a
 new graph; it is not an attachment or migration command for an existing image.
+
+### Observe the open Project
+
+Use the usual source demo command with `--live` to open the authenticated
+read-only live viewer. For example, from the Object Environment checkout:
+
+```sh
+npm run demo:native -- --lagrange-checkout "$LAGRANGE_SOURCE" --host-id "$(hostname)" \
+  --images-checkout "$IMAGES_SOURCE" --native-binary "$NATIVE_BINARY" --live
+```
+
+The same private reader credential opens the Project and its root member.
+The mapped viewer follows the Theme, Project, and selected object as another
+authorized writer commits. Select a reference to build a Back/Forward history.
+After a reported observation or Theme read failure, use Refresh to reopen the
+affected observation and reread the current state.
+
+The separate `Native live source acceptance` workflow runs this executable and
+the real GTK action on the guarded three-process source deployment. Select
+**Run workflow** in GitHub Actions, or include `[run-native-live-source]` in a
+pull request description to request that run for the proposed revision.
+Only this acceptance mode installs a private, fixed writer on the seed.

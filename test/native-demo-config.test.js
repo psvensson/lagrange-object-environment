@@ -342,3 +342,26 @@ test('missing or incompatible package, missing or nonexecutable binary and bad d
     f.dependencies), /existing directory/);
   assert.equal(await readFile(join(f.options.dataParent, 'keep'), 'utf8'), 'existing data');
 });
+
+test('the interactive live flag uses the read-only credential and the same executable arguments as acceptance', async () => {
+  const {nativeDemoViewerArgs} = await import('../examples/native-cluster/launch.js');
+  const args = ['--images-checkout', '/images', '--native-binary', '/viewer', '--lagrange-checkout', '/source', '--host-id', 'runner'];
+  const viewer = {endpoint: 'http://127.0.0.1:1234', credentialFile: '/private/reader'};
+  const normal = nativeDemoViewerArgs({...viewer, ...parseDemoArguments(args)});
+  assert.deepEqual(normal, ['view', '--endpoint', viewer.endpoint, '--image', 'native-cluster-demo',
+    '--project', 'integration', '--credential-file', viewer.credentialFile, '--member', 'root']);
+  assert.deepEqual(nativeDemoViewerArgs({...viewer, ...parseDemoArguments([...args, '--live'])}), [...normal, '--live']);
+  const yaxoOptions = parseDemoArguments([...args, '--application', 'yaxo']);
+  assert.deepEqual(nativeDemoViewerArgs({...viewer, ...yaxoOptions, editorCredentialFile: '/private/editor'}),
+    [...normal.slice(0, -1), 'application/text']);
+
+  const mixed = [...args, '--application', 'yaxo', '--live'];
+  const expected = /Choose either --live or --application yaxo/;
+  assert.throws(() => parseDemoArguments(mixed), expected);
+  const {main: runSource} = await import('./native-cluster/run-source.js');
+  await assert.rejects(runSource(['/missing/action', ...mixed]), expected);
+  const {runNativeDemoSession} = await import('../examples/native-cluster/launch.js');
+  await assert.rejects(runNativeDemoSession({...yaxoOptions, live: true}, {
+    verifyPrerequisites() { assert.fail('Conflicting modes reached prerequisite admission'); },
+  }), expected);
+});
